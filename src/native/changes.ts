@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Change } from "../shared";
 import { gitUri } from "./content";
 import type { Navigator, NavEntry } from "./nav";
+import { STATUS_NAME as STATUS, statusColor } from "./colors";
 import type { Repo, Repos } from "./repos";
 import { safe } from "./util";
 
@@ -277,10 +278,9 @@ export class ChangesView implements vscode.TreeDataProvider<Node>, vscode.FileDe
   provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
     if (uri.scheme !== CHANGE_SCHEME) return;
     const status = uri.query[0] as Change["status"];
-    const color = COLORS[status];
     return {
       badge: status === "?" ? undefined : status,
-      color: color ? new vscode.ThemeColor(color) : undefined,
+      color: statusColor(status),
       tooltip: STATUS[status],
     };
   }
@@ -339,19 +339,3 @@ export class ChangesView implements vscode.TreeDataProvider<Node>, vscode.FileDe
   }
 }
 
-const STATUS: Record<string, string> = {
-  M: "Modified",
-  A: "Added",
-  D: "Deleted",
-  R: "Renamed",
-  U: "Merge conflict",
-  "?": "Unversioned",
-};
-const COLORS: Record<string, string> = {
-  M: "gitDecoration.modifiedResourceForeground",
-  A: "gitDecoration.addedResourceForeground",
-  D: "gitDecoration.deletedResourceForeground",
-  R: "gitDecoration.renamedResourceForeground",
-  U: "gitDecoration.conflictingResourceForeground",
-  "?": "gitDecoration.untrackedResourceForeground",
-};

@@ -42,12 +42,12 @@ export async function run() {
 
   await check("changed files and their folders are colored in the Explorer", async () => {
     const file = api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "src/App.kt")));
-    assert.equal((file.color as vscode.ThemeColor).id, "gitDecoration.modifiedResourceForeground");
+    assert.equal((file.color as vscode.ThemeColor).id, "changesWorkbench.status.modified");
     assert.equal(file.propagate, true);
     const sub = api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "libs/core/Core.kt")));
     assert.ok(sub, "submodule file decorated");
     const untracked = api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "notes.txt")));
-    assert.equal((untracked.color as vscode.ThemeColor).id, "gitDecoration.untrackedResourceForeground");
+    assert.equal((untracked.color as vscode.ThemeColor).id, "changesWorkbench.status.unversioned");
     assert.equal(api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "README.md"))), undefined);
   });
 
@@ -149,6 +149,22 @@ export async function run() {
     assert.ok(refs.length >= 3, String(refs.length));
     const symbols = await vscode.commands.executeCommand<vscode.SymbolInformation[]>("vscode.executeWorkspaceSymbolProvider", "PriCal");
     assert.equal(symbols[0]?.name, "PriceCalculator");
+  });
+
+  await check("⌘-click opens library sources from Gradle's cache", async () => {
+    const uri = vscode.Uri.file(path.join(root, "src/Screen.kt"));
+    await vscode.window.showTextDocument(uri);
+    const cls = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", uri, new vscode.Position(2, 16));
+    assert.equal(cls[0]?.uri.scheme, "cwlib", JSON.stringify(cls));
+    assert.equal(cls[0].range.start.line, 3);
+    const member = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", uri, new vscode.Position(2, 27));
+    assert.equal(member[0]?.range.start.line, 4, JSON.stringify(member));
+    const doc = await vscode.workspace.openTextDocument(cls[0].uri);
+    assert.equal(doc.languageId, "kotlin");
+    assert.match(doc.getText(), /class Button/);
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>("vscode.executeHoverProvider", uri, new vscode.Position(2, 16));
+    const text = hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
+    assert.match(text, /Presses/);
   });
 
   await fs.writeFile(path.join(root, "..", "desktop-results.txt"), results.join("\n") + "\n");

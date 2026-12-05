@@ -13,6 +13,8 @@ Rewritten on native VS Code UI, with no webview and no bundled editor: the packa
 - Debug (new): start Android apps, Application/Kotlin configurations and Gradle `run`/`test` tasks in debug mode and attach automatically.
 - Devices (new): live list of phones and emulators, start emulators, choose where to run, Logcat.
 - Navigation without setup: ⌘-click / ⌘B to definition, hover, Find Usages for Kotlin and Java, parsed on first use; Search Everywhere, Go to Class and Go to Symbol over a declaration index built on demand, saved to disk and updated per file.
+- ⌘-click as in Android Studio: answered from the declaration index in milliseconds; member calls resolved by the receiver's type and its superclasses; named arguments go to the parameter; properties, constructor properties and Java fields indexed; library names no longer list unrelated project declarations.
+- Library and SDK sources: Compose, AndroidX, Kotlin, coroutines and other Gradle dependencies open in their sources (downloaded once when Gradle has none), JDK classes from `src.zip`, Android classes from the SDK sources (installed on request).
 - Removed for now: the Find in Files panel (VS Code's search is used), review marks and the deep language-server analysis.
 
 ## 0.7.0

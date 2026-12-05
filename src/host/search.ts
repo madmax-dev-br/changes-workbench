@@ -160,10 +160,16 @@ const declarationPatterns = [
   String.raw`^\s*${annotations}(?:(?:public|private|protected|internal|open|abstract|override|final|static|suspend|inline|operator|infix|tailrec|external|async|export|default|actual|expect|synchronized|native|pub(?:\([^)]*\))?)\s+)*(fun|function\*?|def|func|fn)\b\s*(?:<[^>]*>\s*)?(?:\([^)]*\)\s*)?(?:[\w.]+(?:<[^>]*>)?\??\.)?(\w+)\s*[(<]`,
   // Java and C# methods, which need at least one modifier to tell them from calls.
   String.raw`^\s*${annotations}(?:(?:public|protected|private|static|final|abstract|synchronized|native|default|override|virtual|async)\s+)+(?:<[^>]*>\s*)?[\w.\[\]?]+(?:<[^()]*>)?(?:\[\])?\s+(\w+)\s*\(`,
+  // Kotlin properties at the top level or in a class body (indented once), extensions included.
+  String.raw`^(?: {0,4}|\t?)${annotations}(?:(?:public|private|protected|internal|open|abstract|override|final|const|lateinit|inline|actual|expect)\s+)*(val|var)\s+(?:<[^>]*>\s*)?(?:[\w.]+(?:<[^>]*>)?\??\.)?(\w+)\s*[:=]`,
+  // Java fields of a class body, which need at least one modifier.
+  String.raw`^(?: {0,4}|\t?)${annotations}(?:(?:public|protected|private|static|final|volatile|transient)\s+)+[\w.]+(?:<[^()=;]*>)?(?:\[\])*\s+(\w+)\s*[;=]`,
 ];
 const typeRegex = new RegExp(declarationPatterns[0]);
 const functionRegex = new RegExp(declarationPatterns[1]);
 const methodRegex = new RegExp(declarationPatterns[2]);
+const propertyRegex = new RegExp(declarationPatterns[3]);
+const fieldRegex = new RegExp(declarationPatterns[4]);
 /** Parse one `path\0line:column:text` line of `rg --null --line-number --column -o`. */
 export function parseDeclaration(record: string): Declaration | undefined {
   const nul = record.indexOf("\0");
@@ -174,15 +180,17 @@ export function parseDeclaration(record: string): Declaration | undefined {
   const text = rest[3];
   const type = typeRegex.exec(text);
   const fn = type ? null : (functionRegex.exec(text) ?? methodRegex.exec(text));
-  const match = type ?? fn;
+  const field = type || fn ? null : (propertyRegex.exec(text) ?? fieldRegex.exec(text));
+  const match = type ?? fn ?? field;
   if (!match) return;
   const name = match[2] ?? match[1];
+  if (field && !match[2] && /^(?:return|new|throw|else)$/.test(name)) return;
   if (!name || name === "constructor") return;
   const end = match.index + match[0].length;
   const column = Math.max(text.lastIndexOf(name, end), 0);
   return {
     name,
-    keyword: match[2] ? match[1] : "method",
+    keyword: match[2] ? match[1] : field ? "field" : "method",
     path: file.replace(/\\/g, "/").replace(/^\.\//, ""),
     line: Number(rest[1]) - 1,
     column: Number(rest[2]) - 1 + column,

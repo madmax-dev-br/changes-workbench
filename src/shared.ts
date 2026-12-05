@@ -57,11 +57,21 @@ export interface ParsedFile {
   symbols: SymbolInfo[];
   errors: boolean;
 }
+/** A name to look for in library sources: in `packages`, or a member of the type `owner`. */
+export interface LibraryQuery {
+  name: string;
+  packages: string[];
+  owner?: { name: string; packages: string[] };
+  /** A named argument: the parameter of that name, of the function or class found. */
+  parameter?: string;
+}
 export interface Navigation {
   word: string;
   candidates: SymbolInfo[];
   confidence: "local" | "import" | "candidate" | "deep" | "none";
   note?: string;
+  /** Not declared in the project: where in the libraries it may be. */
+  library?: LibraryQuery;
 }
 /** A Search Everywhere or Find in Files result; lines and columns are 0-based. */
 export interface SearchHit {

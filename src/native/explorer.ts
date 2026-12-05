@@ -1,24 +1,8 @@
 import * as vscode from "vscode";
 import path from "node:path";
 import type { Change } from "../shared";
+import { STATUS_NAME, statusColor } from "./colors";
 import type { Repos } from "./repos";
-
-const COLORS: Record<string, string> = {
-  M: "gitDecoration.modifiedResourceForeground",
-  A: "gitDecoration.addedResourceForeground",
-  D: "gitDecoration.deletedResourceForeground",
-  R: "gitDecoration.renamedResourceForeground",
-  U: "gitDecoration.conflictingResourceForeground",
-  "?": "gitDecoration.untrackedResourceForeground",
-};
-const NAMES: Record<string, string> = {
-  M: "Modified",
-  A: "Added",
-  D: "Deleted",
-  R: "Renamed",
-  U: "Merge conflict",
-  "?": "Unversioned",
-};
 
 /**
  * Changed files colored in the Explorer (and editor tabs), with their folders colored too, as in
@@ -76,9 +60,9 @@ export class ExplorerDecorations implements vscode.FileDecorationProvider, vscod
     if (!c) return;
     const badge = this.gitBadges() ? undefined : c.status === "?" ? "U" : c.status;
     return {
-      color: new vscode.ThemeColor(COLORS[c.status]),
+      color: statusColor(c.status),
       badge,
-      tooltip: NAMES[c.status],
+      tooltip: STATUS_NAME[c.status],
       // Parent folders take the color, as in IntelliJ's project tree.
       propagate: c.status !== "D",
     };

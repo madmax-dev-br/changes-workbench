@@ -3,7 +3,8 @@ import path from "node:path";
 import * as fs from "node:fs/promises";
 import { hash, inside, type Buffers } from "./git";
 import { run } from "./process";
-import type { ParsedFile, Navigation, SymbolInfo } from "../shared";
+import type { LibraryQuery, ParsedFile, Navigation, SymbolInfo } from "../shared";
+import { JAVA_DEFAULTS, KOTLIN_DEFAULTS } from "./libraries";
 interface CacheEntry {
   digest: string;
   parsed: ParsedFile;
@@ -25,6 +26,72 @@ const isExtension = (symbol: SymbolInfo, word: string) =>
       escape(word) +
       String.raw`\b`,
   ).test(symbol.signature);
+const reEscape = (word: string) => word.replace(/[$]/g, "\\$&");
+const KEYWORDS = new Set(
+  "package import class interface object fun val var if else when return for while do try catch finally throw this super null true false is as in by override private public protected internal open abstract sealed data companion const lateinit suspend inline enum annotation typealias static final void new extends implements instanceof switch case default break continue synchronized volatile transient native throws boolean int long short byte char float double".split(" "),
+);
+const LOCAL_KINDS = ["variable", "parameter", "formal_parameter"];
+const TYPE_KINDS = ["class", "interface", "enum", "object", "record", "type_alias"];
+/** The type a declaration's signature gives `name`: `name: Type`, `name = Type(…)`, `Type name`. */
+export function declaredType(signature: string, name: string) {
+  const n = reEscape(name);
+  const last = (t: string) => t.split(".").at(-1)!;
+  const kotlin = new RegExp(String.raw`\b${n}\s*:\s*([\w.]+)`).exec(signature);
+  if (kotlin && /^[A-Z]/.test(last(kotlin[1]))) return last(kotlin[1]);
+  const java = new RegExp(String.raw`(?:^|[\s(,])([A-Z][\w.]*)(?:<[^;=\n]*>)?(?:\[\])*\s+${n}\b`).exec(signature);
+  if (java) return last(java[1]);
+  const ctor = new RegExp(
+    String.raw`\b${n}\b[^=\n]*=\s*(?:new\s+)?(?:[\w.]+\.)?([A-Z]\w*)\s*(?:<[^>\n]*>)?\s*[({]`,
+  ).exec(signature);
+  if (ctor) return ctor[1];
+  // `val vm by viewModels<MainViewModel>()`
+  const by = /\bby\s+\w+\s*<\s*(?:[\w.]+\.)?([A-Z]\w*)/.exec(signature);
+  if (by) return by[1];
+}
+/** Supertypes named in a class header: `class A(...) : B(), C` or `class A extends B implements C`. */
+export function supertypes(signature: string) {
+  const header = signature.replace(/\{[^]*$/, "");
+  const java = /\b(?:extends|implements)\b([^{]*)/.exec(header);
+  let list = java?.[1];
+  if (!list) {
+    // The first `:` outside parentheses and type parameters.
+    let depth = 0;
+    for (let i = 0; i < header.length; i++) {
+      const c = header[i];
+      if (c === "(" || c === "<") depth++;
+      else if (c === ")" || c === ">") depth--;
+      else if (c === ":" && depth === 0) {
+        list = header.slice(i + 1);
+        break;
+      }
+    }
+  }
+  if (!list) return [];
+  return [...list.replace(/<[^<>]*>/g, "").matchAll(/(?:^|[\s,])(?:[\w]+\.)*([A-Z]\w*)/g)].map((m) => m[1]);
+}
+/** Where the name of the call around `offset` starts, when `offset` is inside its parentheses. */
+export function enclosingCall(text: string, offset: number) {
+  let depth = 0;
+  for (let i = offset - 1; i >= 0 && offset - i < 4000; i--) {
+    const c = text[i];
+    if (c === ")" || c === "]") depth++;
+    else if (c === "[") depth--;
+    else if (c === "(") {
+      if (depth) {
+        depth--;
+        continue;
+      }
+      // `foo(`, `foo<T>(`, `@Foo(`
+      const head = text.slice(Math.max(0, i - 200), i);
+      const m = /([A-Za-z_$][\w$]*)\s*(?:<[^<>()]*>)?\s*$/.exec(head);
+      return m ? i - head.length + m.index : undefined;
+    } else if ((c === "{" || c === "}" || c === ";") && depth === 0) return;
+  }
+}
+export interface IndexedDeclaration {
+  path: string;
+  type: boolean;
+}
 export class Navigator {
   private worker?: Worker;
   private nextId = 0;
@@ -39,6 +106,8 @@ export class Navigator {
   public stats = { parses: 0, hits: 0, filesListed: 0, searches: 0 };
   /** ripgrep from VS Code or Cursor; Git's grep is used without it. */
   public ripgrep?: string;
+  /** Files declaring a name, from the declaration index; undefined while it is not ready. */
+  public declarations?: (name: string) => Promise<IndexedDeclaration[] | undefined>;
   constructor(
     private root: string,
     private dist: string,
@@ -294,19 +363,44 @@ export class Navigator {
     const left = selected.slice(0, col).match(/[\w$`]+$/)?.[0] ?? "";
     const right = selected.slice(col).match(/^[\w$`]+/)?.[0] ?? "";
     const word = (left + right).replace(/`/g, "");
-    if (!word) return { word, candidates: [], confidence: "none" };
+    const none = (note?: string): Navigation => ({ word, candidates: [], confidence: "none", note });
+    if (!word || KEYWORDS.has(word)) return none();
     const offset =
       lines.slice(0, line).reduce((n, s) => n + s.length + 1, 0) + col;
     const parsed = await this.parse(file, text, signal);
-    const memberAccess = /\.\s*$/.test(selected.slice(0, col - left.length));
+    // `import a.b.C` and `package a.b` are qualified names, not member calls.
+    const qualified = /^\s*(?:import|package)\b/.test(selected);
+    const memberAccess =
+      !qualified && /\.\s*$/.test(selected.slice(0, col - left.length));
     const locals = parsed.symbols.filter(
       (s) =>
         s.name === word &&
         offset >= s.scopeStart &&
         offset <= s.scopeEnd &&
-        (!["variable", "parameter", "formal_parameter"].includes(s.kind) ||
-          s.start <= offset),
+        (!LOCAL_KINDS.includes(s.kind) || s.start <= offset),
     );
+    // On a declaration's own name: that declaration.
+    const self = parsed.symbols.find((s) => s.name === word && s.start <= offset && offset <= s.end);
+    if (self) return { word, candidates: [self], confidence: "local" };
+    // `Text(text = …)`: a named argument is the parameter of the function called.
+    const end = offset - left.length + (left + right).length;
+    if (!memberAccess && /^\s*=(?!=)/.test(text.slice(end, end + 40))) {
+      const call = enclosingCall(text, offset - left.length);
+      if (call !== undefined) {
+        const before = text.slice(0, call);
+        const callLine = before.split("\n").length - 1;
+        const callee = await this.resolve(file, text, callLine, call - before.lastIndexOf("\n") - 1 + 1, signal);
+        const params: SymbolInfo[] = [];
+        for (const fn of callee.candidates) {
+          const owner = fn.path === file ? parsed : await this.parseFile(fn.path, signal).catch(() => undefined);
+          for (const s of owner?.symbols ?? [])
+            if (s.name === word && ["parameter", "property", "formal_parameter"].includes(s.kind) && s.start > fn.start && s.line <= fn.endLine)
+              params.push(s);
+        }
+        if (params.length) return { word, candidates: params, confidence: params.length === 1 ? "local" : "candidate" };
+        if (callee.library) return { ...none(), library: { ...callee.library, parameter: word } };
+      }
+    }
     if (locals.length && !memberAccess) {
       const nearest = Math.min(...locals.map((s) => s.scopeEnd - s.scopeStart));
       const candidates = locals.filter(
@@ -318,6 +412,30 @@ export class Navigator {
         confidence: candidates.length === 1 ? "local" : "candidate",
       };
     }
+    const found = (candidates: SymbolInfo[], sure: boolean): Navigation => ({
+      word,
+      candidates,
+      confidence: sure && candidates.length === 1 ? "import" : "candidate",
+    });
+    const enclosing = parsed.symbols
+      .filter((s) => TYPE_KINDS.includes(s.kind) && s.line <= line && s.endLine >= line)
+      .sort((a, b) => b.line - a.line)[0];
+    // `calc.total()`: the receiver's type, then the member in that class or its supertypes.
+    let receiverType: string | undefined;
+    if (memberAccess) {
+      const receiver = selected
+        .slice(0, col - left.length)
+        .replace(/\s*(?:\?\.|!!\.|\.)\s*$/, "");
+      receiverType = await this.typeOf(receiver, parsed, offset, line, new Set(), signal);
+      if (receiverType) {
+        const members = await this.memberOf(receiverType, word, parsed, signal);
+        if (members.length) return found(members, true);
+      }
+    } else if (enclosing && !qualified) {
+      // A method or property inherited from a superclass of this project.
+      const inherited = await this.memberOf(enclosing.name, word, parsed, signal);
+      if (inherited.length) return found(inherited, true);
+    }
     const imports = parsed.imports.filter(
       (i) =>
         i.alias === word ||
@@ -326,79 +444,248 @@ export class Navigator {
     );
     const wantedNames = new Set([
       word,
-      ...imports.map((i) => i.path.split(".").at(-1)!).filter((n) => n !== "*"),
+      ...imports
+        .filter((i) => i.alias === word)
+        .map((i) => i.path.split(".").at(-1)!),
     ]);
     const files = await this.listFiles();
     let candidates = files.filter((f) =>
       wantedNames.has(path.basename(f).replace(/\.(kt|kts|java)$/, "")),
     );
-    // Files that declare the name come first: a widely used extension function is mentioned in
-    // far more files than the 24 parsed below.
     let declaring: string[] = [];
-    if (candidates.length < 16) {
+    const indexed = this.declarations
+      ? await Promise.all([...wantedNames].map((n) => this.declarations!(n)))
+      : [undefined];
+    if (indexed.every(Boolean))
+      declaring = [...new Set(indexed.flatMap((list) => list!.map((d) => d.path)))];
+    else if (candidates.length < 16) {
+      // The index is not ready yet: search the files instead.
       this.stats.searches++;
       declaring = await this.grep(declarationPattern(word), true, signal);
-      candidates.push(...declaring);
-      if (!declaring.length)
-        candidates.push(...(await this.grep(word, false, signal)));
     }
+    candidates.push(...declaring);
     candidates = [...new Set(candidates)].filter((f) => f !== file);
-    const rank = (f: string) =>
-      (declaring.includes(f) ? 0 : 2) +
-      (f.startsWith(path.dirname(file)) ? 0 : 1);
-    candidates.sort((a, b) => rank(a) - rank(b));
+    const dir = path.dirname(file);
+    const shared = (f: string) => {
+      const a = dir.split("/"),
+        b = path.dirname(f).split("/");
+      let n = 0;
+      while (n < a.length && a[n] === b[n]) n++;
+      return n;
+    };
+    // Declaring files first, then the closest folders (the same module).
+    candidates.sort(
+      (a, b) =>
+        Number(!declaring.includes(a)) - Number(!declaring.includes(b)) ||
+        shared(b) - shared(a),
+    );
     const definitions: SymbolInfo[] = [];
-    let imported: SymbolInfo[] = [];
-    // `total.toMoney()`: an extension imported (or declared in this package) is the answer.
+    const imported: SymbolInfo[] = [];
+    const samePackage: SymbolInfo[] = [];
+    const topLevel: SymbolInfo[] = [];
+    // `total.toMoney()`: an extension imported (or declared in this package).
     const extensions: SymbolInfo[] = [];
     for (const other of candidates.slice(0, 24)) {
       if (signal?.aborted) throw new Error("Cancelled");
       try {
-        const result = await this.parse(other, await this.read(other), signal);
+        const result = await this.parseFile(other, signal);
         for (const symbol of result.symbols) {
-          if (
-            !wantedNames.has(symbol.name) ||
-            ["variable", "parameter", "formal_parameter"].includes(symbol.kind)
-          )
+          if (!wantedNames.has(symbol.name) || LOCAL_KINDS.includes(symbol.kind))
             continue;
+          // Members of a class are reached through an instance, not by their bare name.
+          const member = result.symbols.some(
+            (c) =>
+              TYPE_KINDS.includes(c.kind) &&
+              c !== symbol &&
+              symbol.start > c.start &&
+              symbol.line <= c.endLine,
+          );
           definitions.push(symbol);
           const isImported = imports.some(
             (i) =>
               i.path === `${result.packageName}.${symbol.name}` ||
               i.path === `${result.packageName}.*`,
           );
+          const visible = isImported || result.packageName === parsed.packageName;
+          if (memberAccess) {
+            if (visible && isExtension(symbol, word)) extensions.push(symbol);
+            continue;
+          }
+          if (member && !TYPE_KINDS.includes(symbol.kind)) continue;
+          topLevel.push(symbol);
           if (isImported) imported.push(symbol);
-          const visible =
-            isImported || result.packageName === parsed.packageName;
-          if (memberAccess && visible && isExtension(symbol, word))
-            extensions.push(symbol);
+          else if (result.packageName === parsed.packageName) samePackage.push(symbol);
         }
       } catch (e) {
         if (signal?.aborted) throw e;
       }
     }
-    if (imported.length && !memberAccess)
-      return {
-        word,
-        candidates: imported,
-        confidence: imported.length === 1 ? "import" : "candidate",
+    const java = file.endsWith(".java");
+    const library = this.librarySearch(word, parsed, java);
+    if (memberAccess) {
+      if (extensions.length) return found(extensions, true);
+      // The member of a library type (Activity, JSONObject…), or an extension from a library.
+      const query: LibraryQuery = {
+        name: word,
+        packages: library.packages,
+        owner: receiverType ? this.librarySearch(receiverType, parsed, java) : undefined,
       };
-    if (extensions.length)
-      return {
-        word,
-        candidates: extensions,
-        confidence: extensions.length === 1 ? "import" : "candidate",
-      };
+      if (receiverType) return { ...none(`${receiverType}.${word} is in a library.`), library: query };
+      const members = definitions.filter((s) => !TYPE_KINDS.includes(s.kind));
+      return members.length && members.length <= 3
+        ? found(members, false)
+        : { ...none("The receiver's type is not known."), library: query };
+    }
+    if (imported.length) return found(imported, true);
+    // Imported from a package that is not in this project: a library.
+    if (imports.some((i) => i.alias === word || i.path.endsWith("." + word)))
+      return { ...none(`${word} is in a library.`), library };
+    if (samePackage.length) return found(samePackage, true);
+    // Not imported and in another package: only a guess, offered when there are few.
+    return topLevel.length && topLevel.length <= 3
+      ? found(topLevel, false)
+      : {
+          ...none(topLevel.length ? "Declarations with this name are in other packages and not imported." : undefined),
+          library,
+        };
+  }
+  /** Where a name the project does not declare may come from: its import, `.*` imports, defaults. */
+  private librarySearch(name: string, parsed: ParsedFile, java: boolean) {
+    const explicit = parsed.imports.find(
+      (i) => i.alias === name || (!i.alias && i.path.endsWith("." + name)),
+    );
+    if (explicit) {
+      const parts = explicit.path.split(".");
+      return { name: parts.at(-1)!, packages: [parts.slice(0, -1).join(".")] };
+    }
+    const wildcards = parsed.imports
+      .filter((i) => i.path.endsWith(".*"))
+      .map((i) => i.path.slice(0, -2));
     return {
-      word,
-      candidates: [...locals, ...definitions].slice(0, 30),
-      confidence: definitions.length || locals.length ? "candidate" : "none",
-      note: memberAccess
-        ? "Member types require deep analysis; these are matching declarations."
-        : candidates.length > 24
-          ? "Search limited to 24 candidate files. Use deep analysis for complete resolution."
-          : undefined,
+      name,
+      packages: [
+        ...new Set([parsed.packageName, ...wildcards, ...(java ? JAVA_DEFAULTS : KOTLIN_DEFAULTS)]),
+      ].filter(Boolean),
     };
+  }
+  private async parseFile(file: string, signal?: AbortSignal) {
+    return this.parse(file, await this.read(file), signal);
+  }
+  /** Classes named `type`, nearest first: the imported one, then the same package, then any. */
+  private async findTypes(type: string, from: ParsedFile, signal?: AbortSignal) {
+    const indexed = await this.declarations?.(type);
+    const files = indexed
+      ? [...new Set(indexed.filter((d) => d.type).map((d) => d.path))]
+      : (await this.listFiles()).filter(
+          (f) => path.basename(f).replace(/\.(kt|kts|java)$/, "") === type,
+        );
+    const dir = (pkg: string) => pkg.replace(/\./g, "/");
+    const imported = from.imports.find(
+      (i) => i.alias === type || i.path.endsWith("." + type),
+    );
+    const score = (f: string) =>
+      f === from.path
+        ? 0
+        : imported &&
+            path.dirname(f).endsWith(dir(imported.path.split(".").slice(0, -1).join(".")))
+          ? 0
+          : from.packageName && path.dirname(f).endsWith(dir(from.packageName))
+            ? 1
+            : 2;
+    files.sort((a, b) => score(a) - score(b));
+    const found: { file: ParsedFile; cls: SymbolInfo }[] = [];
+    for (const f of files.slice(0, 6)) {
+      if (found.length && score(f) === 2) break;
+      try {
+        const parsed = f === from.path ? from : await this.parseFile(f, signal);
+        for (const cls of parsed.symbols)
+          if (cls.name === type && TYPE_KINDS.includes(cls.kind))
+            found.push({ file: parsed, cls });
+      } catch (e) {
+        if (signal?.aborted) throw e;
+      }
+    }
+    return found;
+  }
+  /** Members named `word` declared in `type`, or else in its supertypes. */
+  private async memberOf(
+    type: string,
+    word: string,
+    from: ParsedFile,
+    signal?: AbortSignal,
+    seen = new Set<string>(),
+  ): Promise<SymbolInfo[]> {
+    if (seen.has(type) || seen.size > 8) return [];
+    seen.add(type);
+    const classes = await this.findTypes(type, from, signal);
+    const found: SymbolInfo[] = [];
+    for (const { file, cls } of classes)
+      for (const s of file.symbols)
+        if (
+          s.name === word &&
+          s !== cls &&
+          s.start > cls.start &&
+          s.line <= cls.endLine &&
+          !LOCAL_KINDS.includes(s.kind)
+        )
+          found.push(s);
+    if (found.length) return found;
+    for (const { file, cls } of classes.slice(0, 2))
+      for (const sup of supertypes(cls.signature)) {
+        const inherited = await this.memberOf(sup, word, file, signal, seen);
+        if (inherited.length) return inherited;
+      }
+    return [];
+  }
+  /** The type of `a`, `a.b.c`, `this`, `super` or `Type(…)`, as far as signatures tell it. */
+  private async typeOf(
+    expression: string,
+    parsed: ParsedFile,
+    offset: number,
+    line: number,
+    seen: Set<string>,
+    signal?: AbortSignal,
+  ) {
+    const ctor = /(?:^|[^\w.])(?:\w+\.)*([A-Z]\w*)\s*(?:<[^<>()]*>)?\([^()]*\)$/.exec(expression);
+    if (ctor) return ctor[1];
+    const chain = /((?:[\w$]+\s*(?:\?\.|!!\.|\.)\s*)*[\w$]+)$/.exec(expression)?.[1];
+    if (!chain) return;
+    const parts = chain.split(/\s*(?:\?\.|!!\.|\.)\s*/);
+    const enclosing = parsed.symbols
+      .filter((s) => TYPE_KINDS.includes(s.kind) && s.line <= line && s.endLine >= line)
+      .sort((a, b) => b.line - a.line)[0];
+    let type: string | undefined;
+    const first = parts[0];
+    if (first === "this") type = enclosing?.name;
+    else if (first === "super") type = enclosing && supertypes(enclosing.signature)[0];
+    else if (/^[A-Z]/.test(first)) type = first;
+    else {
+      const visible = parsed.symbols
+        .filter(
+          (s) =>
+            s.name === first &&
+            offset >= s.scopeStart &&
+            offset <= s.scopeEnd &&
+            (!LOCAL_KINDS.includes(s.kind) || s.start <= offset),
+        )
+        .sort((a, b) => a.scopeEnd - a.scopeStart - (b.scopeEnd - b.scopeStart));
+      for (const s of visible) if ((type = declaredType(s.signature, first))) break;
+      // A property inherited from a supertype of the enclosing class.
+      if (!type && enclosing)
+        for (const m of await this.memberOf(enclosing.name, first, parsed, signal, new Set(seen)))
+          if ((type = declaredType(m.signature, first))) break;
+    }
+    for (const part of parts.slice(1)) {
+      if (!type) return;
+      if (/^[A-Z]/.test(part)) {
+        type = part;
+        continue;
+      }
+      const members = await this.memberOf(type, part, parsed, signal, new Set(seen));
+      type = undefined;
+      for (const m of members) if ((type = declaredType(m.signature, part))) break;
+    }
+    return type;
   }
   dispose() {
     this.worker?.terminate();

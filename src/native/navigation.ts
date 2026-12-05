@@ -1,19 +1,41 @@
 import * as vscode from "vscode";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { findAdb } from "../host/debug";
+import { Libraries, declarationIn, declarationSnippet, queryFromSource, type LibraryHit } from "../host/libraries";
 import { Navigator } from "../host/navigation";
 import { run } from "../host/process";
 import { rank, ripgrep, scanDeclarations, sources, type Declaration } from "../host/search";
-import type { SymbolInfo } from "../shared";
+import type { LibraryQuery, SymbolInfo } from "../shared";
 import { debounce, errorMessage, posix, safe } from "./util";
 
 const SOURCE = new RegExp(`\\.(${sources.join("|")})$`);
+/** Library sources opened from a jar: `cwlib:/<artifact-version>/<entry>?<archive>`. */
+export const LIB_SCHEME = "cwlib";
 const NAV_LANGS = [
   { language: "kotlin", scheme: "file" },
   { language: "java", scheme: "file" },
+  { language: "kotlin", scheme: LIB_SCHEME },
+  { language: "java", scheme: LIB_SCHEME },
 ];
-const INDEX_VERSION = 1;
+const libraryUri = (h: Extract<LibraryHit, { kind: "zip" }>) =>
+  vscode.Uri.from({ scheme: LIB_SCHEME, path: `/${h.label}/${h.entry}`, query: h.archive });
+/** A JDK with its sources (lib/src.zip): JAVA_HOME, the system's, or Android Studio's. */
+function findJdk() {
+  const homes = [process.env.JAVA_HOME];
+  if (process.platform === "darwin") {
+    try {
+      homes.push(execFileSync("/usr/libexec/java_home", { encoding: "utf8", timeout: 3000 }).trim());
+    } catch {}
+    homes.push("/Applications/Android Studio.app/Contents/jbr/Contents/Home");
+  } else homes.push("/opt/android-studio/jbr", path.join(process.env.ProgramFiles ?? "", "Android", "Android Studio", "jbr"));
+  return homes.find((h) => h && existsSync(path.join(h, "lib", "src.zip")));
+}
+const INDEX_VERSION = 2;
 
 /**
  * Classes and functions of one folder, read with one ripgrep pass the first time they are asked
@@ -21,7 +43,10 @@ const INDEX_VERSION = 1;
  */
 class DeclarationIndex {
   private byFile = new Map<string, Declaration[]>();
+  /** By name, built when first asked for after a change. */
+  private names?: Map<string, Declaration[]>;
   private ready?: Promise<void>;
+  loaded = false;
   private dirty = new Set<string>();
   private deleted = new Set<string>();
   private save = debounce(() => void this.write(), 4000);
@@ -42,6 +67,7 @@ class DeclarationIndex {
         this.byFile = new Map(saved.files);
         void this.rescan();
       } else await this.rescan();
+      this.loaded = true;
     })();
     return this.ready;
   }
@@ -56,6 +82,7 @@ class DeclarationIndex {
         list.push(d);
       }
       this.byFile = next;
+      this.names = undefined;
       this.save();
     } finally {
       this.building = false;
@@ -70,6 +97,7 @@ class DeclarationIndex {
   private flush = debounce(async () => {
     for (const f of this.deleted) this.byFile.delete(f);
     this.deleted.clear();
+    this.names = undefined;
     const files = [...this.dirty];
     this.dirty.clear();
     if (files.length) {
@@ -80,12 +108,23 @@ class DeclarationIndex {
         list.push(d);
         this.byFile.set(d.path, list);
       }
+      this.names = undefined;
     }
     this.save();
   }, 800);
   private async write() {
     await fs.mkdir(path.dirname(this.file), { recursive: true });
     await fs.writeFile(this.file, JSON.stringify({ version: INDEX_VERSION, files: [...this.byFile] }));
+  }
+  named(name: string) {
+    if (!this.names) {
+      this.names = new Map();
+      for (const d of this.all()) {
+        const list = this.names.get(d.name);
+        list ? list.push(d) : this.names.set(d.name, [d]);
+      }
+    }
+    return this.names.get(name) ?? [];
   }
   *all() {
     for (const list of this.byFile.values()) yield* list;
@@ -105,6 +144,9 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
   private fileLists = new Map<string, Promise<string[]>>();
   private subs: vscode.Disposable[] = [];
   private rg = ripgrep(vscode.env.appRoot);
+  private libs?: Libraries;
+  private sdk?: string;
+  private sdkOffered = false;
 
   constructor(private context: vscode.ExtensionContext) {
     const watcher = vscode.workspace.createFileSystemWatcher("**/*");
@@ -128,6 +170,9 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
     watcher.onDidDelete(changed(true));
     this.subs.push(
       watcher,
+      vscode.workspace.registerTextDocumentContentProvider(LIB_SCHEME, {
+        provideTextDocumentContent: (uri) => this.libraries().read(uri.query, uri.path.split("/").slice(2).join("/")),
+      }),
       vscode.languages.registerDefinitionProvider(NAV_LANGS, this),
       vscode.languages.registerHoverProvider(NAV_LANGS, this),
       vscode.languages.registerReferenceProvider(NAV_LANGS, this),
@@ -154,6 +199,12 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
         return map;
       });
       nav.ripgrep = this.rg;
+      // Declarations come from the index; the first lookup waits a little for it to load.
+      const index = this.index(folder);
+      nav.declarations = async (name) => {
+        if (!index.loaded) await Promise.race([index.load(), new Promise((r) => setTimeout(r, 1500))]).catch(() => {});
+        return index.loaded ? index.named(name) : undefined;
+      };
       this.navigators.set(folder, nav);
     }
     return nav;
@@ -192,13 +243,110 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
     return new vscode.Location(vscode.Uri.file(path.resolve(folder, s.path)), new vscode.Position(s.line, s.column));
   }
   async provideDefinition(doc: vscode.TextDocument, pos: vscode.Position, token: vscode.CancellationToken) {
+    if (this.outsideProject(doc)) {
+      const hit = await this.inLibrarySource(doc, pos);
+      return hit && this.libraryLocation(hit);
+    }
     const r = await this.resolve(doc, pos, token);
-    if (!r?.nav.candidates.length) return;
+    if (!r?.nav.candidates.length) {
+      if (!r?.nav.library || token.isCancellationRequested) return;
+      const hit = await this.findInLibraries(r.nav.library, true);
+      return hit && this.libraryLocation(hit);
+    }
     return r.nav.candidates.map((s) => this.location(r.folder, s));
+  }
+  /** Library sources and SDK files: not part of a workspace folder. */
+  private outsideProject(doc: vscode.TextDocument) {
+    return doc.uri.scheme === LIB_SCHEME || (doc.uri.scheme === "file" && !this.folderOf(doc.uri.fsPath));
+  }
+  private libraries() {
+    if (!this.libs) {
+      const adb = findAdb(this.folders());
+      this.sdk = path.isAbsolute(adb) ? path.dirname(path.dirname(adb)) : undefined;
+      this.libs = new Libraries({
+        storage: path.join(this.context.globalStorageUri.fsPath, "libraries"),
+        gradleHome: process.env.GRADLE_USER_HOME ?? path.join(os.homedir(), ".gradle"),
+        sdk: this.sdk,
+        jdk: findJdk(),
+        download: () => vscode.workspace.getConfiguration("changesWorkbench").get("navigation.downloadSources", true),
+        fetch: async (url) => {
+          const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+          return res.ok ? Buffer.from(await res.arrayBuffer()) : undefined;
+        },
+      });
+    }
+    return this.libs;
+  }
+  /** A library declaration; sources are downloaded the first time, as Android Studio does. */
+  private async findInLibraries(q: LibraryQuery, offerSdk: boolean) {
+    const search = this.libraries().find(q).catch((e) => {
+      console.warn("Library sources:", e);
+      return undefined;
+    });
+    vscode.window.setStatusBarMessage("$(sync~spin) Looking in library sources…", search);
+    const answer = await search;
+    if (answer?.kind === "missing-sdk") {
+      if (offerSdk) void this.offerSdkSources(answer.packageName);
+      return;
+    }
+    return answer;
+  }
+  private libraryLocation(hit: LibraryHit) {
+    const uri = hit.kind === "file" ? vscode.Uri.file(hit.file) : libraryUri(hit);
+    return new vscode.Location(uri, new vscode.Position(hit.line, hit.column));
+  }
+  /** ⌘-click inside a library source: the same file first, then the libraries it imports from. */
+  private async inLibrarySource(doc: vscode.TextDocument, pos: vscode.Position): Promise<LibraryHit | undefined> {
+    const range = doc.getWordRangeAtPosition(pos, /[\w$]+/);
+    if (!range) return;
+    const word = doc.getText(range);
+    if (/^(?:fun|val|var|class|interface|object|return|if|else|when|for|while|import|package|public|private|protected|internal|override|static|final|void|new|null|true|false|this|super)$/.test(word)) return;
+    const text = doc.getText();
+    const own = declarationIn(text, word);
+    if (own !== undefined && doc.offsetAt(range.start) !== own) {
+      const at = doc.positionAt(own);
+      if (doc.uri.scheme === "file") return { kind: "file", file: doc.uri.fsPath, line: at.line, column: at.character };
+      return { kind: "zip", archive: doc.uri.query, entry: doc.uri.path.split("/").slice(2).join("/"), label: doc.uri.path.split("/")[1], line: at.line, column: at.character };
+    }
+    return this.findInLibraries(queryFromSource(text, word, doc.languageId === "java"), true);
+  }
+  private async offerSdkSources(pkg: string) {
+    if (this.sdkOffered) return;
+    this.sdkOffered = true;
+    const tools = this.sdk ? path.join(this.sdk, "cmdline-tools") : "";
+    const versions = existsSync(tools) ? readdirSync(tools) : [];
+    const dir = versions.includes("latest") ? "latest" : versions.sort().at(-1);
+    const sdkmanager = dir ? path.join(tools, dir, "bin", process.platform === "win32" ? "sdkmanager.bat" : "sdkmanager") : undefined;
+    const choice = await vscode.window.showInformationMessage(
+      `The Android SDK sources are not installed, so Android classes cannot be opened. Install "${pkg}"?`,
+      ...(sdkmanager && existsSync(sdkmanager) ? ["Install"] : []),
+    );
+    if (choice !== "Install" || !sdkmanager) return;
+    const terminal = vscode.window.createTerminal({ name: "Android SDK sources" });
+    terminal.show();
+    terminal.sendText(`"${sdkmanager}" "${pkg}"`);
+  }
+  private async libraryHover(hit: LibraryHit, language: string) {
+    const text = hit.kind === "file" ? await fs.readFile(hit.file, "utf8") : await this.libraries().read(hit.archive, hit.entry);
+    const { signature, doc } = declarationSnippet(text, hit.line);
+    const md = new vscode.MarkdownString();
+    md.appendCodeblock(signature, language);
+    if (doc) md.appendMarkdown(`${doc.slice(0, 1500)}\n\n`);
+    md.appendMarkdown(`*${hit.kind === "zip" ? `${hit.label} · ${hit.entry}` : path.basename(hit.file)}*`);
+    return new vscode.Hover(md);
   }
   async provideHover(doc: vscode.TextDocument, pos: vscode.Position, token: vscode.CancellationToken) {
     if (!doc.getWordRangeAtPosition(pos)) return;
+    if (this.outsideProject(doc)) {
+      const hit = await this.inLibrarySource(doc, pos);
+      return hit && !token.isCancellationRequested ? this.libraryHover(hit, doc.languageId) : undefined;
+    }
     const r = await this.resolve(doc, pos, token);
+    if (r && !r.nav.candidates.length && r.nav.library && !token.isCancellationRequested) {
+      // Hovering never asks to install anything.
+      const hit = await this.findInLibraries(r.nav.library, false);
+      return hit && !token.isCancellationRequested ? this.libraryHover(hit, doc.languageId).catch(() => undefined) : undefined;
+    }
     const shown = r?.nav.candidates.filter((s) => !["variable", "parameter", "formal_parameter"].includes(s.kind) || r.nav.confidence === "local");
     if (!r || !shown?.length || shown.length > 3) return;
     const md = new vscode.MarkdownString();
@@ -274,6 +422,8 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
   private async rebuild() {
     for (const f of this.folders()) await fs.rm(path.join(this.context.globalStorageUri.fsPath, "index"), { recursive: true, force: true }).then(() => this.indexes.delete(f));
     this.fileLists.clear();
+    for (const n of this.navigators.values()) n.dispose();
+    this.navigators.clear();
     await Promise.all(this.folders().map((f) => this.index(f).load()));
     void vscode.window.setStatusBarMessage("Declaration index rebuilt", 3000);
   }

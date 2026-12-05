@@ -36,6 +36,7 @@ async function parse(file: string, source: string): Promise<ParsedFile> {
     "variable_declaration",
     "variable_declarator",
     "parameter",
+    "class_parameter",
     "formal_parameter",
     "enum_constant",
     "record_declaration",
@@ -72,8 +73,12 @@ async function parse(file: string, source: string): Promise<ParsedFile> {
         );
       if (name) {
         let scope = node.parent;
-        const isParam = node.type.includes("parameter");
-        while (
+        const isParam =
+          node.type.includes("parameter") && node.type !== "class_parameter";
+        // A constructor property belongs to its class.
+        if (node.type === "class_parameter")
+          while (scope && scope.type !== "class_declaration") scope = scope.parent;
+        else while (
           scope &&
           !(isParam
             ? [
@@ -85,10 +90,15 @@ async function parse(file: string, source: string): Promise<ParsedFile> {
         )
           scope = scope.parent;
         // Kotlin keeps `val String.initials: String` in a property_declaration around the name.
+        // Java's `private final Repo repo = …` keeps the type on the field_declaration around it.
         const owner =
-          node.type === "variable_declaration" &&
-          node.parent?.type === "property_declaration"
-            ? node.parent
+          (node.type === "variable_declaration" &&
+            node.parent?.type === "property_declaration") ||
+          (node.type === "variable_declarator" &&
+            ["field_declaration", "local_variable_declaration"].includes(
+              node.parent?.type ?? "",
+            ))
+            ? node.parent!
             : node;
         const before = source.slice(
           Math.max(0, owner.startIndex - 4000),
@@ -119,8 +129,13 @@ async function parse(file: string, source: string): Promise<ParsedFile> {
         symbols.push({
           name: name.text.replace(/`/g, ""),
           // Top-level and member properties can be navigated to from other files; locals cannot.
+          // `class User(val name: String)`: constructor properties are members.
           kind:
-            owner !== node &&
+            node.type === "class_parameter"
+              ? "property"
+              : node.parent?.type === "field_declaration"
+                ? "field"
+              : owner !== node &&
             ["class_body", "source_file"].includes(scope?.type ?? "")
               ? "property"
               : node.type.replace(/_declaration|_declarator/g, ""),

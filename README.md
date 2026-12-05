@@ -8,7 +8,7 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 
 - Every changed file, compared with `HEAD`, unsaved edits included. Folders are compacted like IntelliJ (`app/src/main`), **unversioned files** are a group of their own, and every initialized submodule from `.gitmodules` (nested ones too) is a folder with its own changes; a submodule moved to another commit lists a **Submodule commit** entry.
 - Click a file for the native diff; the right side is the real file, so you can edit it and use the diff editor's **Revert Block** arrows. `Alt+→` / `Alt+←` (or the arrows in the diff's title bar) go to the next and previous file, `F7` / `⇧F7` to the next and previous change.
-- Changed and unversioned files are colored in the Explorer and editor tabs, and so are the folders that contain them, submodules included (`changesWorkbench.explorerColors`). With VS Code's Git extension on, it keeps its letters and the workbench adds only the colors.
+- Changed and unversioned files are colored with Android Studio's colors (blue modified, green added, brown-red unversioned, red conflicts, gray deleted; Darcula shades on dark themes, IntelliJ Light shades on light ones; override `changesWorkbench.status.*` in `workbench.colorCustomizations`) in the Explorer and editor tabs, and so are the folders that contain them, submodules included (`changesWorkbench.explorerColors`). With VS Code's Git extension on, it keeps its letters and the workbench adds only the colors.
 - **Show All Changes in One Diff** opens every change, or a folder's, in one scrolling multi-file diff. Toggle tree or list from the view's title bar.
 
 ## Commits
@@ -45,7 +45,9 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 
 ## Navigation (Kotlin and Java, no setup)
 
-- **⌘-click / `⌘B`** goes to the definition; hovering shows its signature and documentation; **Find Usages** (`⌥F7`) lists every whole-word use. No language server, Java runtime or project import is needed: the file is parsed with Tree-sitter on the first use, and imports, packages and scopes pick the right declaration. Ambiguous member calls list the candidates.
+- **⌘-click / `⌘B`** goes to the definition; hovering shows its signature and documentation; **Find Usages** (`⌥F7`) lists every whole-word use. No language server, Java runtime or project import is needed: the file is parsed with Tree-sitter on the first use, and imports, packages and scopes pick the right declaration from the declaration index, in milliseconds.
+- **Member calls follow the receiver's type**, as in Android Studio: `repo.load()`, `binding.list.adapter`, `this.x`, `super.onCreate()` go to the member of that class or of its superclasses, and extension functions are found by their receiver. A **named argument** (`Text(text = …)`) goes to the parameter. When a name has no declaration you can reach, nothing false is offered.
+- **Libraries and the Android SDK open in their sources**: Compose, AndroidX, Kotlin's standard library, coroutines, OkHttp… The jars Gradle already downloaded say which library holds a class; its sources jar comes from Gradle's cache or is downloaded once from Google Maven or Maven Central and kept (`changesWorkbench.navigation.downloadSources`). JDK classes open from the JDK's `src.zip`. Android classes need the SDK's sources: the first ⌘-click on one offers to install them with the SDK Manager. Inside a library source, ⌘-click and hover keep working.
 - **Search Everywhere** (`Shift` `Shift`): classes, functions and files with camel-hump matching (`PriCal` finds `PriceCalculator`); `Tab` or the buttons switch between **All**, **Classes**, **Files** and **Symbols**. **Go to Class** is `⌘O` / `Ctrl+N`, **Go to Symbol** `⌘⌥O` / `Ctrl+Alt+Shift+N`; VS Code's own `#` symbol search uses the same index.
 - The declaration index is built on demand, the first time you search, with one ripgrep pass (about a quarter of a second for 100,000 declarations), saved to disk, and kept current file by file as files change. **Rebuild Declaration Index** starts it over.
 - `changesWorkbench.navigation`: `on` (default), `auto` to leave a language to its language server when one is active, or `off`.
@@ -63,7 +65,8 @@ IntelliJ shortcuts are on by default (`changesWorkbench.intellijKeymap`): `⌘9`
 | `changesWorkbench.intellijKeymap` | `true` | IntelliJ shortcuts. |
 | `changesWorkbench.explorerColors` | `true` | Changed files and their folders colored in the Explorer. |
 | `changesWorkbench.navigation` | `on` | Kotlin/Java navigation: `on`, `auto`, `off`. |
+| `changesWorkbench.navigation.downloadSources` | `true` | Download library sources on first use, as Android Studio does. |
 
 ## Privacy and limits
 
-Everything runs locally with your Git, Gradle, Maven and adb. The workbench never stages, commits or pushes. Run configurations run commands from your repository, as IntelliJ would.
+Everything runs locally with your Git, Gradle, Maven and adb. The only network requests are library sources downloads (Google Maven, Maven Central), which can be turned off. The workbench never stages, commits or pushes. Run configurations run commands from your repository, as IntelliJ would.

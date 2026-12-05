@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { Navigator } from "../src/host/navigation";
+import { Navigator, declaredType, supertypes } from "../src/host/navigation";
+import { parseDeclaration } from "../src/host/search";
 async function setup() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "changes-nav-"));
   execFileSync("git", ["init", "-b", "main"], { cwd: root });
@@ -202,4 +203,103 @@ test("member calls resolve to imported or same-package extension functions and p
       word,
     );
   }
+});
+test("reads types from signatures and supertypes from class headers", () => {
+  assert.equal(declaredType("val calc = PriceCalculator()", "calc"), "PriceCalculator");
+  assert.equal(declaredType("private val repo: shop.Repo?", "repo"), "Repo");
+  assert.equal(declaredType("val vm by viewModels<MainViewModel>()", "vm"), "MainViewModel");
+  assert.equal(declaredType("private final Map<String, Integer> counts = new HashMap<>();", "counts"), "Map");
+  assert.equal(declaredType("val n = 3", "n"), undefined);
+  assert.deepEqual(supertypes("class A(val x: Int) : Base<String>(x), View.OnClickListener {"), ["Base", "OnClickListener"]);
+  assert.deepEqual(supertypes("public class A extends B implements C, D {"), ["B", "C", "D"]);
+  assert.deepEqual(supertypes("class A(val x: Int) {"), []);
+});
+test("the index keeps properties and fields, not locals", () => {
+  const at = (text: string) => parseDeclaration(`a.kt\u00001:1:${text}`);
+  assert.equal(at("    private val repo: Repo")?.name, "repo");
+  assert.equal(at("val String.initials: String get() = take(1)")?.name, "initials");
+  assert.equal(at("    private static final int COUNT = 3;")?.name, "COUNT");
+  assert.equal(at("        val local = 2"), undefined);
+  assert.equal(at("    return value;"), undefined);
+});
+test("member calls resolve through the receiver's type, its supertypes, and stop at libraries", async (t) => {
+  const { root, nav } = await setup();
+  t.after(async () => {
+    nav.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const files: Record<string, string> = {
+    "shop/Base.kt": "package shop\n\nopen class Base {\n    fun audit() = 1\n}\n",
+    "shop/Repo.kt": "package shop\n\nclass Repo(val name: String) : Base() {\n    fun load() = name\n    val cache = Cache()\n}\n",
+    "shop/Cache.kt": "package shop\n\nclass Cache {\n    fun clear() = Unit\n}\n",
+    // Same names elsewhere must not be offered.
+    "other/Other.kt": "package other\n\nclass Other {\n    fun load() = 2\n    fun clear() = 3\n    fun audit() = 4\n    fun put() = 5\n}\n",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, f)), { recursive: true });
+    await fs.writeFile(path.join(root, f), text);
+  }
+  // The declaration index stands in for searching the files.
+  const index: Record<string, { path: string; type: boolean }[]> = {
+    Base: [{ path: "shop/Base.kt", type: true }],
+    Repo: [{ path: "shop/Repo.kt", type: true }],
+    Cache: [{ path: "shop/Cache.kt", type: true }],
+    Other: [{ path: "other/Other.kt", type: true }],
+    load: [{ path: "shop/Repo.kt", type: false }, { path: "other/Other.kt", type: false }],
+    clear: [{ path: "shop/Cache.kt", type: false }, { path: "other/Other.kt", type: false }],
+    audit: [{ path: "shop/Base.kt", type: false }, { path: "other/Other.kt", type: false }],
+    put: [{ path: "other/Other.kt", type: false }],
+  };
+  nav.declarations = async (name) => index[name] ?? [];
+  const source =
+    "package shop\n\nimport org.json.JSONObject\n\nclass Screen(private val repo: Repo) {\n    fun show() {\n        val json = JSONObject()\n        repo.load(); repo.audit(); repo.cache.clear(); repo.name; json.put()\n    }\n}\n";
+  const line = source.split("\n")[7];
+  const at = (word: string, nth = 0) => {
+    let i = -1;
+    for (let k = 0; k <= nth; k++) i = line.indexOf(word, i + 1);
+    return nav.resolve("shop/Screen.kt", source, 7, i + 1);
+  };
+  for (const [word, target] of [
+    ["load", "shop/Repo.kt:3"],
+    ["audit", "shop/Base.kt:3"],
+    ["clear", "shop/Cache.kt:3"],
+    ["name", "shop/Repo.kt:2"],
+  ]) {
+    const result = await at(word);
+    assert.deepEqual(result.candidates.map((c) => `${c.path}:${c.line}`), [target], word);
+    assert.equal(result.confidence, "import", word);
+  }
+  // A library type's member: nothing, rather than the project's unrelated `put`.
+  const put = await at("put");
+  assert.equal(put.candidates.length, 0);
+  // Imported from a library: not the project's own declaration of the same name.
+  const json = await nav.resolve("shop/Screen.kt", source, 6, source.split("\n")[6].indexOf("JSONObject") + 1);
+  assert.equal(json.candidates.length, 0);
+  // On a declaration's own name: itself, so the editor shows its usages.
+  const self = await nav.resolve("shop/Screen.kt", source, 4, source.split("\n")[4].indexOf("repo") + 1);
+  assert.equal(self.candidates[0].line, 4);
+});
+test("a named argument goes to the parameter, of project and library functions", async (t) => {
+  const { root, nav } = await setup();
+  t.after(async () => {
+    nav.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(root, "ui"), { recursive: true });
+  await fs.writeFile(path.join(root, "ui/Card.kt"), "package ui\n\nfun Card(title: String, onClick: () -> Unit = {}) {}\n\nclass Badge(val label: String)\n");
+  nav.declarations = async (name) => (({ Card: [{ path: "ui/Card.kt", type: false }], Badge: [{ path: "ui/Card.kt", type: true }] }) as Record<string, any[]>)[name] ?? [];
+  const source =
+    "package ui\n\nimport androidx.compose.material3.Text\n\nfun Screen(title: String) {\n    Card(\n        title = title,\n        onClick = { val x = 1 },\n    )\n    Badge(label = \"new\")\n    Text(text = title)\n}\n";
+  const lines = source.split("\n");
+  const at = (line: number, word: string) => nav.resolve("ui/Screen.kt", source, line, lines[line].indexOf(word) + 1);
+  assert.deepEqual((await at(6, "title")).candidates.map((c) => `${c.path}:${c.line}:${c.column}`), ["ui/Card.kt:2:9"]);
+  assert.deepEqual((await at(7, "onClick")).candidates.map((c) => `${c.path}:${c.line}`), ["ui/Card.kt:2"]);
+  // Inside a lambda, `x =` is a declaration, not an argument.
+  assert.equal((await at(7, "x")).candidates[0].path, "ui/Screen.kt");
+  assert.deepEqual((await at(9, "label")).candidates.map((c) => `${c.path}:${c.line}`), ["ui/Card.kt:4"]);
+  // The right-hand side is the local parameter.
+  const rhs = await nav.resolve("ui/Screen.kt", source, 6, lines[6].lastIndexOf("title") + 1);
+  assert.equal(rhs.candidates[0].line, 4);
+  const lib = await at(10, "text");
+  assert.deepEqual(lib.library, { name: "Text", packages: ["androidx.compose.material3"], parameter: "text" });
 });

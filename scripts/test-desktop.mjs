@@ -44,6 +44,19 @@ await fs.mkdir(path.join(fixture, "src/shop"), { recursive: true });
 await fs.writeFile(path.join(fixture, "src/shop/PriceCalculator.kt"), "package shop\n\n/** Adds tax. */\nclass PriceCalculator {\n    fun total(value: Double): Double = value * 1.1\n}\n");
 await fs.writeFile(path.join(fixture, "src/Checkout.kt"), "import shop.PriceCalculator\n\nfun checkout() {\n    val calc = PriceCalculator()\n    println(calc.total(2.0))\n}\n");
 await fs.writeFile(path.join(fixture, "libs/core/Core.kt"), "object Core { val x = 1 }\n");
+// A library in a Gradle cache of its own, with its sources jar.
+const gradle = path.join(base, "gradle");
+const lib = path.join(base, "lib");
+const version = path.join(gradle, "caches/modules-2/files-2.1/com.demo/widgets/1.0");
+await fs.mkdir(path.join(lib, "classes/com/demo/ui"), { recursive: true });
+await fs.mkdir(path.join(lib, "sources/com/demo/ui"), { recursive: true });
+await fs.writeFile(path.join(lib, "classes/com/demo/ui/Button.class"), "");
+await fs.writeFile(path.join(lib, "sources/com/demo/ui/Button.kt"), "package com.demo.ui\n\n/** Presses. */\nclass Button {\n    fun press() = true\n}\n");
+await fs.mkdir(path.join(version, "h1"), { recursive: true });
+await fs.mkdir(path.join(version, "h2"), { recursive: true });
+execFileSync("zip", ["-qr", path.join(version, "h1/widgets-1.0.jar"), "."], { cwd: path.join(lib, "classes") });
+execFileSync("zip", ["-qr", path.join(version, "h2/widgets-1.0-sources.jar"), "."], { cwd: path.join(lib, "sources") });
+await fs.writeFile(path.join(fixture, "src/Screen.kt"), "import com.demo.ui.Button\n\nfun screen(b: Button) = b.press()\n");
 await fs.writeFile(path.join(fixture, "notes.txt"), "untracked\n");
 const sh = (name, script, before = "") => `<component name="ProjectRunConfigurationManager">
   <configuration default="false" name="${name}" type="ShConfigurationType">
@@ -73,6 +86,7 @@ await runTests({
   vscodeExecutablePath: executable,
   extensionDevelopmentPath: root,
   extensionTestsPath: path.resolve(".dev/desktop-test.cjs"),
+  extensionTestsEnv: { GRADLE_USER_HOME: gradle },
   launchArgs: [
     fixture,
     "--disable-extensions",
