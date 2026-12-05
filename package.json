@@ -1,8 +1,8 @@
 {
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
-  "description": "IntelliJ-style change review for VS Code and Cursor: change tree, diff with gutter Rollback, Git blame in the gutter, IntelliJ run configurations, and Kotlin/Java navigation with optional language-server indexing.",
-  "version": "0.7.0",
+  "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
+  "version": "1.0.0-dev",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -55,119 +55,672 @@
     }
   },
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "changesWorkbench",
+          "title": "Workbench",
+          "icon": "images/workbench.svg"
+        }
+      ]
+    },
+    "views": {
+      "changesWorkbench": [
+        {
+          "id": "changesWorkbench.changes",
+          "name": "Changes",
+          "icon": "images/workbench.svg"
+        },
+        {
+          "id": "changesWorkbench.commits",
+          "name": "Commits"
+        },
+        {
+          "id": "changesWorkbench.apps",
+          "name": "Apps"
+        },
+        {
+          "id": "changesWorkbench.devices",
+          "name": "Devices",
+          "when": "changesWorkbench.hasAndroid",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "changesWorkbench.changes",
+        "contents": "No Git repository in this window.\n[Open Folder](command:workbench.action.files.openFolder)"
+      }
+    ],
     "commands": [
       {
         "command": "changesWorkbench.open",
-        "title": "Changes: Open Workbench",
+        "title": "Show Local Changes",
+        "category": "Changes",
         "icon": "$(git-compare)"
       },
       {
+        "command": "changesWorkbench.openCommits",
+        "title": "Show Commits",
+        "category": "Changes",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "changesWorkbench.changes.refresh",
+        "title": "Refresh",
+        "category": "Changes",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "changesWorkbench.changes.flat",
+        "title": "View as List",
+        "category": "Changes",
+        "icon": "$(list-flat)"
+      },
+      {
+        "command": "changesWorkbench.changes.tree",
+        "title": "View as Tree",
+        "category": "Changes",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "changesWorkbench.changes.open",
+        "title": "Show Diff",
+        "category": "Changes",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "changesWorkbench.changes.openFile",
+        "title": "Open File",
+        "category": "Changes",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "changesWorkbench.changes.showAll",
+        "title": "Show All Changes in One Diff",
+        "category": "Changes",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "changesWorkbench.changes.copyPath",
+        "title": "Copy Relative Path",
+        "category": "Changes"
+      },
+      {
         "command": "changesWorkbench.nextFile",
-        "title": "Changes: Next File"
+        "title": "Next File in Diff",
+        "category": "Changes",
+        "icon": "$(arrow-right)"
       },
       {
         "command": "changesWorkbench.previousFile",
-        "title": "Changes: Previous File"
+        "title": "Previous File in Diff",
+        "category": "Changes",
+        "icon": "$(arrow-left)"
       },
       {
-        "command": "changesWorkbench.nextChange",
-        "title": "Changes: Next Change"
+        "command": "changesWorkbench.commits.refresh",
+        "title": "Refresh",
+        "category": "Changes",
+        "icon": "$(refresh)"
       },
       {
-        "command": "changesWorkbench.previousChange",
-        "title": "Changes: Previous Change"
+        "command": "changesWorkbench.commits.filter",
+        "title": "Filter Commits…",
+        "category": "Changes",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "changesWorkbench.commits.clearFilter",
+        "title": "Clear Filter",
+        "category": "Changes",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "changesWorkbench.commits.branch",
+        "title": "Show Branch…",
+        "category": "Changes",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "changesWorkbench.commits.repo",
+        "title": "Choose Repository…",
+        "category": "Changes",
+        "icon": "$(repo)"
+      },
+      {
+        "command": "changesWorkbench.commits.more",
+        "title": "Load More Commits",
+        "category": "Changes"
+      },
+      {
+        "command": "changesWorkbench.commits.showAll",
+        "title": "Show Commit Changes",
+        "category": "Changes",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "changesWorkbench.commits.copySha",
+        "title": "Copy Commit Hash",
+        "category": "Changes",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "changesWorkbench.commits.copyMessage",
+        "title": "Copy Commit Message",
+        "category": "Changes"
+      },
+      {
+        "command": "changesWorkbench.commits.openFile",
+        "title": "Show Diff",
+        "category": "Changes",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "changesWorkbench.commits.openRevision",
+        "title": "Open File at This Revision",
+        "category": "Changes",
+        "icon": "$(file)"
+      },
+      {
+        "command": "changesWorkbench.commits.compareLocal",
+        "title": "Compare with Local",
+        "category": "Changes",
+        "icon": "$(compare-changes)"
+      },
+      {
+        "command": "changesWorkbench.commits.openLocal",
+        "title": "Open Current File",
+        "category": "Changes",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "changesWorkbench.commits.fileHistory",
+        "title": "Show History",
+        "category": "Changes",
+        "icon": "$(history)"
+      },
+      {
+        "command": "changesWorkbench.fileHistory",
+        "title": "Show File History",
+        "category": "Changes",
+        "icon": "$(history)"
+      },
+      {
+        "command": "changesWorkbench.showCommit",
+        "title": "Show Commit",
+        "category": "Changes"
       },
       {
         "command": "changesWorkbench.toggleBlame",
-        "title": "Changes: Toggle Blame"
+        "title": "Annotate with Git Blame",
+        "category": "Changes",
+        "icon": "$(person)"
       },
       {
-        "command": "changesWorkbench.definition",
-        "title": "Changes: Open Definition"
-      },
-      {
-        "command": "changesWorkbench.toggleReviewed",
-        "title": "Changes: Mark / Unmark Reviewed"
-      },
-      {
-        "command": "changesWorkbench.startDeep",
-        "title": "Changes: Start Deep Analysis"
-      },
-      {
-        "command": "changesWorkbench.stopDeep",
-        "title": "Changes: Stop Deep Analysis"
-      },
-      {
-        "command": "changesWorkbench.configureDeep",
-        "title": "Changes: Configure Language Servers"
-      },
-      {
-        "command": "changesWorkbench.openCommit",
-        "title": "Changes: Open Line Commit"
-      },
-      {
-        "command": "changesWorkbench.chooseTheme",
-        "title": "Changes: Choose IntelliJ Theme"
-      },
-      {
-        "command": "changesWorkbench.openEditor",
-        "title": "Changes: Open Current File in Editor"
-      },
-      {
-        "command": "changesWorkbench.quickDocumentation",
-        "title": "Changes: Quick Documentation"
+        "command": "changesWorkbench.blame.show",
+        "title": "Show Commit of Current Line",
+        "category": "Changes",
+        "icon": "$(git-commit)"
       },
       {
         "command": "changesWorkbench.run",
-        "title": "Changes: Run Configuration",
+        "title": "Run",
+        "category": "Changes",
         "icon": "$(play)"
       },
       {
-        "command": "changesWorkbench.selectRun",
-        "title": "Changes: Select and Run Configuration…"
-      },
-      {
-        "command": "changesWorkbench.selectVariant",
-        "title": "Changes: Select Build Variant…"
-      },
-      {
-        "command": "changesWorkbench.searchEverywhere",
-        "title": "Changes: Search Everywhere"
+        "command": "changesWorkbench.debug",
+        "title": "Debug",
+        "category": "Changes",
+        "icon": "$(debug-alt)"
       },
       {
         "command": "changesWorkbench.build",
-        "title": "Changes: Build Selected Configuration"
+        "title": "Build",
+        "category": "Changes",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "changesWorkbench.stop",
+        "title": "Stop",
+        "category": "Changes",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "changesWorkbench.selectRun",
+        "title": "Run Configuration…",
+        "category": "Changes",
+        "icon": "$(search)"
+      },
+      {
+        "command": "changesWorkbench.apps.select",
+        "title": "Select",
+        "category": "Changes"
+      },
+      {
+        "command": "changesWorkbench.selectVariant",
+        "title": "Select Build Variant…",
+        "category": "Changes",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "changesWorkbench.apps.filter",
+        "title": "Filter Apps…",
+        "category": "Changes",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "changesWorkbench.apps.clearFilter",
+        "title": "Clear Filter",
+        "category": "Changes",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "changesWorkbench.apps.refresh",
+        "title": "Reload Run Configurations",
+        "category": "Changes",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "changesWorkbench.apps.openConfig",
+        "title": "Open Configuration File",
+        "category": "Changes",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "changesWorkbench.attachDebugger",
-        "title": "Changes: Attach Debugger to Process…"
+        "title": "Attach Debugger to Process…",
+        "category": "Changes",
+        "icon": "$(debug-disconnect)"
       },
       {
-        "command": "changesWorkbench.findInFiles",
-        "title": "Changes: Find in Files…"
+        "command": "changesWorkbench.devices.select",
+        "title": "Select Device…",
+        "category": "Changes",
+        "icon": "$(device-mobile)"
+      },
+      {
+        "command": "changesWorkbench.devices.refresh",
+        "title": "Refresh Devices",
+        "category": "Changes",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "changesWorkbench.devices.startEmulator",
+        "title": "Start Emulator…",
+        "category": "Changes",
+        "icon": "$(play)"
+      },
+      {
+        "command": "changesWorkbench.devices.logcat",
+        "title": "Open Logcat",
+        "category": "Changes",
+        "icon": "$(output)"
+      },
+      {
+        "command": "changesWorkbench.devices.copySerial",
+        "title": "Copy Serial",
+        "category": "Changes"
       }
     ],
     "menus": {
-      "editor/title": [
+      "view/title": [
         {
-          "command": "changesWorkbench.open",
-          "group": "navigation"
+          "command": "changesWorkbench.changes.showAll",
+          "when": "view == changesWorkbench.changes",
+          "group": "navigation@1"
+        },
+        {
+          "command": "changesWorkbench.changes.flat",
+          "when": "view == changesWorkbench.changes && !changesWorkbench.changesFlat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "changesWorkbench.changes.tree",
+          "when": "view == changesWorkbench.changes && changesWorkbench.changesFlat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "changesWorkbench.changes.refresh",
+          "when": "view == changesWorkbench.changes",
+          "group": "navigation@3"
+        },
+        {
+          "command": "changesWorkbench.commits.filter",
+          "when": "view == changesWorkbench.commits",
+          "group": "navigation@1"
+        },
+        {
+          "command": "changesWorkbench.commits.clearFilter",
+          "when": "view == changesWorkbench.commits && changesWorkbench.commitsFiltered",
+          "group": "navigation@2"
+        },
+        {
+          "command": "changesWorkbench.commits.branch",
+          "when": "view == changesWorkbench.commits",
+          "group": "navigation@3"
+        },
+        {
+          "command": "changesWorkbench.commits.refresh",
+          "when": "view == changesWorkbench.commits",
+          "group": "navigation@4"
+        },
+        {
+          "command": "changesWorkbench.commits.repo",
+          "when": "view == changesWorkbench.commits",
+          "group": "more@1"
+        },
+        {
+          "command": "changesWorkbench.selectRun",
+          "when": "view == changesWorkbench.apps",
+          "group": "navigation@1"
+        },
+        {
+          "command": "changesWorkbench.apps.filter",
+          "when": "view == changesWorkbench.apps",
+          "group": "navigation@2"
+        },
+        {
+          "command": "changesWorkbench.apps.clearFilter",
+          "when": "view == changesWorkbench.apps && changesWorkbench.appsFiltered",
+          "group": "navigation@3"
+        },
+        {
+          "command": "changesWorkbench.attachDebugger",
+          "when": "view == changesWorkbench.apps",
+          "group": "navigation@4"
+        },
+        {
+          "command": "changesWorkbench.apps.refresh",
+          "when": "view == changesWorkbench.apps",
+          "group": "more@1"
+        },
+        {
+          "command": "changesWorkbench.devices.startEmulator",
+          "when": "view == changesWorkbench.devices",
+          "group": "navigation@1"
+        },
+        {
+          "command": "changesWorkbench.devices.refresh",
+          "when": "view == changesWorkbench.devices",
+          "group": "navigation@2"
         }
       ],
-      "scm/title": [
+      "view/item/context": [
         {
-          "command": "changesWorkbench.open",
-          "group": "navigation"
+          "command": "changesWorkbench.changes.openFile",
+          "when": "view == changesWorkbench.changes && viewItem == change.file",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.changes.showAll",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^(group|folder|repo)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.changes.open",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^change/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "changesWorkbench.changes.openFile",
+          "when": "view == changesWorkbench.changes && viewItem == change.file",
+          "group": "1_open@2"
+        },
+        {
+          "command": "changesWorkbench.fileHistory",
+          "when": "view == changesWorkbench.changes && viewItem == change.file",
+          "group": "2_git@1"
+        },
+        {
+          "command": "changesWorkbench.changes.copyPath",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^(change|folder)/",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "changesWorkbench.commits.showAll",
+          "when": "view == changesWorkbench.commits && viewItem == commit",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.commits.showAll",
+          "when": "view == changesWorkbench.commits && viewItem == commit",
+          "group": "1_open@1"
+        },
+        {
+          "command": "changesWorkbench.commits.copySha",
+          "when": "view == changesWorkbench.commits && viewItem == commit",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "changesWorkbench.commits.copyMessage",
+          "when": "view == changesWorkbench.commits && viewItem == commit",
+          "group": "3_copy@2"
+        },
+        {
+          "command": "changesWorkbench.commits.openRevision",
+          "when": "view == changesWorkbench.commits && viewItem == commitFile",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.commits.openFile",
+          "when": "view == changesWorkbench.commits && viewItem =~ /^commitFile/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "changesWorkbench.commits.openRevision",
+          "when": "view == changesWorkbench.commits && viewItem == commitFile",
+          "group": "1_open@2"
+        },
+        {
+          "command": "changesWorkbench.commits.compareLocal",
+          "when": "view == changesWorkbench.commits && viewItem == commitFile",
+          "group": "1_open@3"
+        },
+        {
+          "command": "changesWorkbench.commits.openLocal",
+          "when": "view == changesWorkbench.commits && viewItem =~ /^commitFile/",
+          "group": "1_open@4"
+        },
+        {
+          "command": "changesWorkbench.commits.fileHistory",
+          "when": "view == changesWorkbench.commits && viewItem =~ /^commitFile/",
+          "group": "2_git@1"
+        },
+        {
+          "command": "changesWorkbench.run",
+          "when": "view == changesWorkbench.apps && viewItem =~ /^app.*\\.runnable/ && !(viewItem =~ /\\.running/)",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.stop",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.running/",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.debug",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.debuggable/",
+          "group": "inline@2"
+        },
+        {
+          "command": "changesWorkbench.build",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.buildable/",
+          "group": "inline@3"
+        },
+        {
+          "command": "changesWorkbench.run",
+          "when": "view == changesWorkbench.apps && viewItem =~ /^app.*\\.runnable/",
+          "group": "1_run@1"
+        },
+        {
+          "command": "changesWorkbench.debug",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.debuggable/",
+          "group": "1_run@2"
+        },
+        {
+          "command": "changesWorkbench.build",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.buildable/",
+          "group": "1_run@3"
+        },
+        {
+          "command": "changesWorkbench.stop",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.running/",
+          "group": "1_run@4"
+        },
+        {
+          "command": "changesWorkbench.selectVariant",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.variants/",
+          "group": "2_config@1"
+        },
+        {
+          "command": "changesWorkbench.apps.openConfig",
+          "when": "view == changesWorkbench.apps && viewItem =~ /^app/",
+          "group": "2_config@2"
+        },
+        {
+          "command": "changesWorkbench.devices.startEmulator",
+          "when": "view == changesWorkbench.devices && viewItem == avd",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.devices.logcat",
+          "when": "view == changesWorkbench.devices && viewItem == device",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.devices.copySerial",
+          "when": "view == changesWorkbench.devices && viewItem =~ /^device/",
+          "group": "1@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "changesWorkbench.fileHistory",
+          "when": "resourceScheme == file",
+          "group": "3_git@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "changesWorkbench.fileHistory",
+          "when": "!explorerResourceIsFolder",
+          "group": "7_git@1"
         }
       ],
       "editor/context": [
         {
-          "command": "changesWorkbench.definition",
-          "when": "editorLangId == kotlin || editorLangId == java",
-          "group": "navigation"
+          "command": "changesWorkbench.toggleBlame",
+          "when": "!changesWorkbench.annotated && (resourceScheme == file || resourceScheme == cwgit)",
+          "group": "9_git@1"
+        },
+        {
+          "command": "changesWorkbench.fileHistory",
+          "when": "resourceScheme == file",
+          "group": "9_git@2"
+        }
+      ],
+      "editor/lineNumber/context": [
+        {
+          "command": "changesWorkbench.toggleBlame",
+          "when": "!changesWorkbench.annotated",
+          "group": "1_git@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "changesWorkbench.previousFile",
+          "when": "changesWorkbench.inList && isInDiffEditor",
+          "group": "navigation@-2"
+        },
+        {
+          "command": "changesWorkbench.nextFile",
+          "when": "changesWorkbench.inList && isInDiffEditor",
+          "group": "navigation@-1"
         }
       ],
       "commandPalette": [
+        {
+          "command": "changesWorkbench.changes.open",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.changes.copyPath",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.more",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.showAll",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.copySha",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.copyMessage",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.openFile",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.openRevision",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.compareLocal",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.openLocal",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.commits.fileHistory",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.showCommit",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.apps.select",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.apps.openConfig",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.devices.copySerial",
+          "when": "false"
+        },
+        {
+          "command": "changesWorkbench.nextFile",
+          "when": "changesWorkbench.inList"
+        },
+        {
+          "command": "changesWorkbench.previousFile",
+          "when": "changesWorkbench.inList"
+        },
+        {
+          "command": "changesWorkbench.devices.logcat",
+          "when": "changesWorkbench.hasAndroid"
+        },
+        {
+          "command": "changesWorkbench.devices.select",
+          "when": "changesWorkbench.hasAndroid"
+        },
+        {
+          "command": "changesWorkbench.devices.startEmulator",
+          "when": "changesWorkbench.hasAndroid"
+        },
         {
           "command": "changesWorkbench.selectVariant",
           "when": "changesWorkbench.androidRun"
@@ -175,29 +728,6 @@
       ]
     },
     "keybindings": [
-      {
-        "command": "changesWorkbench.attachDebugger",
-        "key": "ctrl+alt+f5",
-        "mac": "alt+shift+f5",
-        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
-      },
-      {
-        "command": "changesWorkbench.build",
-        "key": "ctrl+f9",
-        "mac": "cmd+f9",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !terminalFocus"
-      },
-      {
-        "command": "changesWorkbench.searchEverywhere",
-        "key": "shift shift",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
-      },
-      {
-        "command": "changesWorkbench.findInFiles",
-        "key": "ctrl+shift+f",
-        "mac": "cmd+shift+f",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
-      },
       {
         "command": "changesWorkbench.open",
         "key": "alt+9",
@@ -211,124 +741,165 @@
         "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
       },
       {
-        "command": "changesWorkbench.nextChange",
+        "command": "changesWorkbench.nextFile",
+        "key": "alt+right",
+        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.inList && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.previousFile",
+        "key": "alt+left",
+        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.inList && !terminalFocus"
+      },
+      {
+        "command": "workbench.action.compareEditor.nextChange",
         "key": "f7",
-        "mac": "f7",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && textCompareEditorVisible"
       },
       {
-        "command": "changesWorkbench.previousChange",
+        "command": "workbench.action.compareEditor.previousChange",
         "key": "shift+f7",
-        "mac": "shift+f7",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && textCompareEditorVisible"
       },
       {
-        "command": "changesWorkbench.openEditor",
-        "key": "f4",
-        "mac": "f4",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
+        "command": "workbench.action.editor.nextChange",
+        "key": "f7",
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !textCompareEditorVisible"
       },
       {
-        "command": "changesWorkbench.definition",
-        "key": "ctrl+b",
-        "mac": "cmd+b",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
+        "command": "workbench.action.editor.previousChange",
+        "key": "shift+f7",
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !textCompareEditorVisible"
       },
       {
-        "command": "changesWorkbench.quickDocumentation",
-        "key": "ctrl+q",
-        "mac": "f1",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
+        "command": "changesWorkbench.run",
+        "key": "shift+f10",
+        "mac": "ctrl+r",
+        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.debug",
+        "key": "shift+f9",
+        "mac": "ctrl+d",
+        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !terminalFocus && !inDebugMode"
+      },
+      {
+        "command": "changesWorkbench.selectRun",
+        "key": "alt+shift+f10",
+        "mac": "ctrl+alt+r",
+        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.build",
+        "key": "ctrl+f9",
+        "mac": "cmd+f9",
+        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.stop",
+        "key": "ctrl+f2",
+        "mac": "cmd+f2",
+        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !inDebugMode"
+      },
+      {
+        "command": "changesWorkbench.attachDebugger",
+        "key": "ctrl+alt+f5",
+        "mac": "alt+shift+f5",
+        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
+      },
+      {
+        "command": "workbench.action.quickOpen",
+        "key": "shift shift",
+        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
       },
       {
         "command": "editor.action.revealDefinition",
         "key": "ctrl+b",
         "mac": "cmd+b",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.goToTypeDefinition",
         "key": "ctrl+shift+b",
         "mac": "cmd+shift+b",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.goToImplementation",
         "key": "ctrl+alt+b",
         "mac": "cmd+alt+b",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.referenceSearch.trigger",
         "key": "alt+f7",
         "mac": "alt+f7",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.showHover",
         "key": "ctrl+q",
         "mac": "f1",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.triggerParameterHints",
         "key": "ctrl+p",
         "mac": "cmd+p",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.marker.nextInFiles",
         "key": "f2",
         "mac": "f2",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.marker.prevInFiles",
         "key": "shift+f2",
         "mac": "shift+f2",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.smartSelect.expand",
         "key": "ctrl+w",
         "mac": "alt+up",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.smartSelect.shrink",
         "key": "ctrl+shift+w",
         "mac": "alt+down",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.selectHighlights",
         "key": "ctrl+alt+shift+j",
         "mac": "cmd+ctrl+g",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.addSelectionToNextFindMatch",
         "key": "alt+j",
         "mac": "ctrl+g",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.jumpToBracket",
         "key": "ctrl+shift+m",
         "mac": "ctrl+m",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "workbench.action.gotoSymbol",
         "key": "ctrl+f12",
         "mac": "cmd+f12",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "workbench.action.gotoLine",
         "key": "ctrl+g",
         "mac": "cmd+l",
-        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus && !changesWorkbench.active"
+        "when": "config.changesWorkbench.intellijKeymap && editorTextFocus"
       },
       {
         "command": "editor.action.copyLinesDownAction",
@@ -491,94 +1062,34 @@
         "key": "alt+left",
         "mac": "cmd+shift+[",
         "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
-      },
-      {
-        "command": "changesWorkbench.run",
-        "key": "shift+f10",
-        "mac": "ctrl+r",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !terminalFocus"
-      },
-      {
-        "command": "changesWorkbench.selectRun",
-        "key": "alt+shift+f10",
-        "mac": "ctrl+alt+r",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.hasRuns && !terminalFocus"
-      },
-      {
-        "command": "changesWorkbench.nextFile",
-        "key": "alt+right",
-        "mac": "alt+right",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
-      },
-      {
-        "command": "changesWorkbench.previousFile",
-        "key": "alt+left",
-        "mac": "alt+left",
-        "when": "config.changesWorkbench.intellijKeymap && changesWorkbench.active"
       }
     ],
     "configuration": {
       "title": "Changes Workbench",
       "properties": {
-        "changesWorkbench.diffLayout": {
-          "type": "string",
-          "enum": [
-            "sideBySide",
-            "unified"
-          ],
-          "default": "sideBySide",
-          "description": "Initial diff presentation."
-        },
-        "changesWorkbench.cacheMiB": {
-          "type": "number",
-          "default": 64,
-          "minimum": 8,
-          "maximum": 256,
-          "description": "Maximum parsed-source cache size in MiB."
-        },
-        "changesWorkbench.kotlin.command": {
-          "type": "string",
-          "default": "kotlin-lsp",
-          "scope": "machine",
-          "description": "Local Kotlin LSP launcher (stdio)."
-        },
-        "changesWorkbench.kotlin.args": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [
-            "--stdio"
-          ],
-          "scope": "machine"
-        },
-        "changesWorkbench.java.command": {
-          "type": "string",
-          "default": "jdtls",
-          "scope": "machine",
-          "description": "Local Eclipse JDT LS launcher."
-        },
-        "changesWorkbench.java.args": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "scope": "machine"
-        },
-        "changesWorkbench.deepIdleMinutes": {
-          "type": "number",
-          "default": 10,
-          "minimum": 1,
-          "description": "Stop owned language servers after inactivity."
-        },
         "changesWorkbench.intellijKeymap": {
           "type": "boolean",
           "default": true,
-          "description": "Use IntelliJ shortcuts for navigation, editing, search and review. Disable when using another keymap extension."
+          "description": "Use IntelliJ shortcuts for review, run, navigation and editing."
+        },
+        "changesWorkbench.blame.currentLine": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the author and date of the line under the cursor at the end of it and in the status bar."
+        },
+        "changesWorkbench.apps.visible": {
+          "type": "number",
+          "default": 6,
+          "minimum": 1,
+          "description": "How many of your most used run configurations the Apps view lists before grouping the rest under More."
         }
       }
     },
+    "breakpoints": [
+      {
+        "language": "kotlin"
+      }
+    ],
     "languages": [
       {
         "id": "kotlin",
@@ -640,36 +1151,20 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts",
+    "test": "tsx --test test/git.test.ts test/runs.test.ts test/debug.test.ts test/search.test.ts test/native.test.ts",
     "package": "vsce package --no-dependencies --out changes-workbench.vsix",
     "vscode:prepublish": "npm run check && npm run build",
-    "dev:web": "node scripts/dev-web.mjs",
-    "test:web": "node scripts/test-web.mjs",
-    "bench": "tsx scripts/benchmark.ts",
-    "review": "node scripts/review-server.mjs",
-    "test:desktop": "node scripts/test-desktop.mjs",
     "format": "prettier --write src test scripts package.json tsconfig.json",
-    "test:lsp": "tsx scripts/test-real-lsp.ts",
-    "publish:openvsx": "npm run package && node scripts/publish-openvsx.mjs"
+    "publish:openvsx": "npm run package && node scripts/publish-openvsx.mjs",
+    "test:desktop": "node scripts/test-desktop.mjs"
   },
-  "dependencies": {
-    "diff": "^8.0.0",
-    "monaco-editor": "^0.52.2",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "tree-sitter-wasms": "^0.1.13",
-    "vscode-jsonrpc": "^8.2.1",
-    "web-tree-sitter": "0.24.7"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
     "@types/vscode": "^1.96.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.6.0",
     "esbuild": "^0.25.0",
-    "playwright": "^1.56.0",
     "prettier": "^3.9.10",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"

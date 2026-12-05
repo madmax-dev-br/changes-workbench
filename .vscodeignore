@@ -2,10 +2,9 @@
 !package.json
 !README.md
 !LICENSE
-!dist/**
-!assets/**
+!dist/extension.cjs
 !themes/**
 !languages/**
-!docs/appearance.md
 !images/icon.png
+!images/workbench.svg
 !CHANGELOG.md

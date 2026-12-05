@@ -21,6 +21,10 @@ export interface RunConfiguration {
   reason?: string;
   /** Command that compiles what the configuration runs, without running it (IntelliJ's Build). */
   build?: string;
+  /** IntelliJ's "Before launch" steps, in order. */
+  before?: BeforeStep[];
+  /** How Debug starts it so a debugger can attach (absent: it can only be run). */
+  debug?: DebugPlan;
   /** Android app module: the build variant is chosen at run time (see `withVariant`). */
   android?: {
     module: string;
@@ -33,7 +37,30 @@ export interface RunConfiguration {
     applicationId?: string;
   };
 }
-interface XmlNode {
+/** A "Before launch" step of a configuration. */
+export interface BeforeStep {
+  label: string;
+  /** Shell command and its directory. */
+  command?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Run another configuration first (its own steps included). */
+  config?: string;
+  /** Why the step is left out: it only exists inside IntelliJ, or the run already does it. */
+  skipped?: string;
+}
+/**
+ * How Debug starts a configuration: `jvm` replaces `{{JDWP}}` in `command` with a JDWP agent
+ * option that listens on a free port; `flag` appends a flag that makes the build tool listen on
+ * `port`; `env` adds the agent to an environment variable; `android` installs with `install`,
+ * then starts the app waiting for the debugger.
+ */
+export type DebugPlan =
+  | { kind: "jvm"; command: string }
+  | { kind: "flag"; command: string; port: number }
+  | { kind: "env"; key: string }
+  | { kind: "android"; install: string; activity?: string };
+export interface XmlNode {
   tag: string;
   attrs: Record<string, string>;
   children: XmlNode[];
@@ -215,6 +242,11 @@ function androidRun(
       .join(" && ");
     run.build = `${gradle[0]} ${gradleTask(module, "assemble")}`;
     run.android = { module: module.dir, applicationId: id };
+    run.debug = {
+      kind: "android",
+      install: `${gradle[0]} ${gradleTask(module, "installDebug")}`,
+      activity: activity || undefined,
+    };
     return;
   }
   const project = quote(`-PcwProject=${module.gradlePath}`);
@@ -227,6 +259,16 @@ function androidRun(
   ]
     .filter(Boolean)
     .join(" ");
+  run.debug = {
+    kind: "android",
+    install: [
+      ...gradle,
+      gradleTask(module, "changesWorkbenchAndroidRun"),
+      project,
+      "-PcwLaunch=false",
+    ].join(" "),
+    activity: activity || undefined,
+  };
   // `assembleDebug` covers every flavor; a chosen variant narrows it (see `buildCommand`).
   run.build = `${gradle[0]} ${gradleTask(module, "assemble")}`;
   run.android = {
@@ -247,6 +289,13 @@ export const withVariant = (run: RunConfiguration, variant?: string) =>
   run.android && variant
     ? `${run.command} ${quote(`-PcwVariant=${variant}`)}`
     : run.command;
+/** The install command Debug runs for an Android configuration, with its variant. */
+export const installWithVariant = (run: RunConfiguration, variant?: string) =>
+  run.debug?.kind === "android"
+    ? run.android?.variants && variant
+      ? `${run.debug.install} ${quote(`-PcwVariant=${variant}`)}`
+      : run.debug.install
+    : undefined;
 /** The command that builds a configuration, for Android with its variant (`assembleFreeDebug`). */
 export const buildCommand = (run: RunConfiguration, variant?: string) =>
   run.android && run.build
@@ -262,6 +311,11 @@ export const parseVariants = (output: string) =>
 export const parseApplicationIds = (output: string) => [
   ...new Set(variantLines(output).flatMap((m) => (m[2] ? [m[2]] : []))),
 ];
+/** Variant name → application ID, from the output of `android.variants`. */
+export const parseVariantIds = (output: string) =>
+  Object.fromEntries(
+    variantLines(output).flatMap((m) => (m[2] ? [[m[1], m[2]]] : [])),
+  ) as Record<string, string>;
 /** IntelliJ's default: `debug`, else the first debug variant, else the first one. */
 export const defaultVariant = (variants: string[]) =>
   variants.includes("debug")
@@ -328,13 +382,21 @@ function resolveConfiguration(
     case "GradleRunConfiguration": {
       const settings = find(config, "ExternalSystemSettings") ?? config;
       run.cwd = dir(value(settings, "externalProjectPath"));
+      const taskNames = list(option(settings, "taskNames"));
       run.command = [
         wrapper(ctx, run.cwd, "gradlew", "gradle"),
-        ...list(option(settings, "taskNames")).map(quote),
+        ...taskNames.map(quote),
         macros(value(settings, "scriptParameters")),
       ]
         .filter(Boolean)
         .join(" ");
+      // Gradle's `run` and `test` tasks listen for a debugger on 5005 with --debug-jvm.
+      if (taskNames.some((t) => /(^|:)(run|test|bootRun)\b/.test(t)))
+        run.debug = {
+          kind: "flag",
+          command: `${run.command} --debug-jvm`,
+          port: 5005,
+        };
       break;
     }
     case "MavenRunConfiguration": {
@@ -440,6 +502,7 @@ function resolveConfiguration(
         run.cwd = module.dir;
         run.build = `${wrapper(ctx, module.dir, "mvnw", "mvn")} compile`;
         if (vmArgs) run.env.MAVEN_OPTS = vmArgs;
+        run.debug = { kind: "env", key: "MAVEN_OPTS" };
         run.command = [
           wrapper(ctx, module.dir, "mvnw", "mvn"),
           "compile exec:java",
@@ -455,7 +518,7 @@ function resolveConfiguration(
       }
       run.cwd = module.buildRoot;
       run.build = `${wrapper(ctx, module.buildRoot, "gradlew", "gradle")} ${gradleTask(module, "classes")}`;
-      run.command = [
+      const javaExec = (jvm: string) => [
         wrapper(ctx, module.buildRoot, "gradlew", "gradle"),
         "--init-script",
         quote(ctx.initScript),
@@ -465,10 +528,15 @@ function resolveConfiguration(
         quote(`-PcwMain=${mainClass}`),
         quote(`-PcwDir=${workingDir}`),
         programArgs ? quote(`-PcwArgs=${programArgs}`) : "",
-        vmArgs ? quote(`-PcwJvmArgs=${vmArgs}`) : "",
+        jvm ? quote(`-PcwJvmArgs=${jvm}`) : "",
       ]
         .filter(Boolean)
         .join(" ");
+      run.command = javaExec(vmArgs);
+      run.debug = {
+        kind: "jvm",
+        command: javaExec([vmArgs, "{{JDWP}}"].filter(Boolean).join(" ")),
+      };
       break;
     }
     case "AndroidRunConfigurationType": {
@@ -500,7 +568,92 @@ function resolveConfiguration(
   }
   if (!run.command && !run.compound && !run.reason)
     run.reason = `${run.type || "This type"} only runs inside IntelliJ.`;
+  const method = config.children.find((c) => c.tag === "method");
+  if (method) {
+    const steps = method.children
+      .filter((o) => o.tag === "option" && o.attrs.enabled !== "false")
+      .map((o) => beforeStep(o, ctx, macros, dir, run));
+    if (steps.length) run.before = steps;
+  }
   return run;
+}
+/** One `<method>` option: what IntelliJ runs before the configuration. */
+function beforeStep(
+  o: XmlNode,
+  ctx: RunContext,
+  macros: (text: string) => string,
+  dir: (text: string) => string,
+  run: RunConfiguration,
+): BeforeStep {
+  const name = o.attrs.name ?? "";
+  switch (name) {
+    case "Gradle.BeforeRunTask": {
+      const cwd = dir(o.attrs.externalProjectPath ?? "");
+      const tasks = macros(o.attrs.tasks ?? "").trim();
+      return {
+        label: `Gradle: ${tasks || "(no tasks)"}`,
+        cwd,
+        command: [
+          wrapper(ctx, cwd, "gradlew", "gradle"),
+          tasks,
+          macros(o.attrs.scriptParameters ?? ""),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        env: o.attrs.vmOptions
+          ? { GRADLE_OPTS: macros(o.attrs.vmOptions) }
+          : undefined,
+        skipped: tasks ? undefined : "No Gradle tasks given.",
+      };
+    }
+    case "Maven.BeforeRunTask": {
+      const pom = dir(o.attrs.file ?? "pom.xml");
+      const cwd = path.dirname(pom);
+      const goal = macros(o.attrs.goal ?? "");
+      return {
+        label: `Maven: ${goal}`,
+        cwd,
+        command: `${wrapper(ctx, cwd, "mvnw", "mvn")} -f ${quote(pom)} ${goal}`,
+        skipped: goal ? undefined : "No Maven goal given.",
+      };
+    }
+    case "RunConfigurationTask":
+      return {
+        label: `Run '${o.attrs.run_configuration_name}'`,
+        config: o.attrs.run_configuration_name,
+        skipped: o.attrs.run_configuration_name
+          ? undefined
+          : "No configuration named.",
+      };
+    case "NpmBeforeRunTask": {
+      const pkg = find(o, "package-json")?.attrs.value;
+      const cwd = pkg ? path.dirname(dir(pkg)) : ctx.root;
+      const scripts = findAll(o, "script").map((s) => s.attrs.value ?? "");
+      const command = find(o, "command")?.attrs.value || "run";
+      return {
+        label: `npm ${command} ${scripts.join(" ")}`.trim(),
+        cwd,
+        command: ["npm", command, ...scripts.filter(Boolean).map(quote)].join(
+          " ",
+        ),
+      };
+    }
+    case "Make":
+    case "BuildArtifacts":
+    case "Android.Gradle.BeforeRunTask":
+    case "AndroidGradleAwareMakeBeforeRunTask":
+      return {
+        label: "Build",
+        skipped: run.command
+          ? "Included: the run command compiles what it runs."
+          : "Builds inside IntelliJ only.",
+      };
+    default:
+      return {
+        label: name.replace(/BeforeRunTask$|\.Before$/, "") || "Unknown step",
+        skipped: "Only IntelliJ can run this step.",
+      };
+  }
 }
 
 const skipped = new Set([

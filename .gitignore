@@ -8,3 +8,4 @@ test-results/
 assets/
 .DS_Store
 .env
+.vscode-test/

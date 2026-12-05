@@ -1,139 +1,128 @@
+// Runs inside a real VS Code (see scripts/test-desktop.mjs) against the fixture it creates.
 import * as vscode from "vscode";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-export async function run() {
-  const extension = vscode.extensions.getExtension(
-    "madmax-dev-br.changes-workbench",
-  );
-  assert.ok(extension);
-  await extension.activate();
-  const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
-  const checkout =
-    "app/src/main/kotlin/dev/checkout/service/CheckoutService.kt";
-  await vscode.commands.executeCommand("changesWorkbench.open");
-  await vscode.commands.executeCommand("changesWorkbench.open");
-  assert.equal(
-    vscode.window.tabGroups.all
-      .flatMap((g) => g.tabs)
-      .filter((t) => t.label === "Changes").length,
-    1,
-  );
-  const document = await vscode.workspace.openTextDocument(
-    path.join(root, checkout),
-  );
-  await vscode.window.showTextDocument(document);
-  const imports = document.getText().split("\n");
-  const line = imports.findIndex(
-    (s) => s.startsWith("import") && s.includes("PriceCalculator"),
-  );
-  const position = new vscode.Position(
-    line,
-    imports[line].indexOf("PriceCalculator") + 3,
-  );
-  const definitions = await vscode.commands.executeCommand<
-    (vscode.Location | vscode.LocationLink)[]
-  >("vscode.executeDefinitionProvider", document.uri, position);
-  assert.ok(
-    definitions?.length,
-    "Kotlin import resolved through native definition provider",
-  );
-  const hover = await vscode.commands.executeCommand<vscode.Hover[]>(
-    "vscode.executeHoverProvider",
-    document.uri,
-    position,
-  );
-  assert.ok(hover?.length, "Native hover contains navigation/blame");
-  const edit = new vscode.WorkspaceEdit();
-  edit.insert(
-    document.uri,
-    new vscode.Position(document.lineCount, 0),
-    "\n// Unsaved native editor verification\n",
-  );
-  await vscode.workspace.applyEdit(edit);
-  assert.equal(document.isDirty, true);
-  await vscode.commands.executeCommand("changesWorkbench.open");
-  assert.equal(
-    vscode.window.tabGroups.all
-      .flatMap((g) => g.tabs)
-      .filter((t) => t.label === "Changes").length,
-    1,
-  );
-  await vscode.commands.executeCommand("changesWorkbench.startDeep");
-  await vscode.commands.executeCommand("changesWorkbench.stopDeep");
-  const checks = [
-    "activation",
-    "single review tab",
-    "native Kotlin definition",
-    "native hover + blame",
-    "unsaved editor buffer",
-    "explicit deep enable/stop",
-  ];
-  if (process.env.KOTLIN_LSP_COMMAND) {
-    // A file created after the server started is untracked, so only the live index can resolve it.
-    const config = vscode.workspace.getConfiguration("changesWorkbench");
-    await config.update(
-      "kotlin.command",
-      process.env.KOTLIN_LSP_COMMAND,
-      vscode.ConfigurationTarget.Global,
-    );
-    await config.update(
-      "kotlin.args",
-      [
-        "--stdio",
-        `--system-path=${path.join(process.env.CHANGES_PROJECT_ROOT!, ".dev/kotlin-system-desktop")}`,
-      ],
-      vscode.ConfigurationTarget.Global,
-    );
-    await vscode.commands.executeCommand("changesWorkbench.startDeep");
-    const pricing = path.join(root, "app/src/main/kotlin/dev/checkout/pricing");
-    await fs.writeFile(
-      path.join(pricing, "Rounding.kt"),
-      "package dev.checkout.pricing\n\nobject Rounding {\n    fun cents(value: Double) = Math.round(value * 100) / 100.0\n}\n",
-    );
-    const use = path.join(pricing, "UsesRounding.kt");
-    await fs.writeFile(
-      use,
-      "package dev.checkout.pricing\n\nfun rounded(total: Double) = Rounding.cents(total)\n",
-    );
-    const source = await vscode.workspace.openTextDocument(use);
-    await vscode.window.showTextDocument(source);
-    const at = new vscode.Position(
-      2,
-      source.lineAt(2).text.indexOf("cents") + 2,
-    );
-    let target: string | undefined;
-    for (let i = 0; i < 60 && !target; i++) {
-      const found = await vscode.commands.executeCommand<
-        (vscode.Location | vscode.LocationLink)[]
-      >("vscode.executeDefinitionProvider", source.uri, at);
-      target = found
-        ?.map((l) => ("targetUri" in l ? l.targetUri : l.uri).fsPath)
-        .find((f) => f.endsWith("Rounding.kt"));
-      if (!target) await new Promise((r) => setTimeout(r, 2000));
-    }
-    await vscode.commands.executeCommand("changesWorkbench.stopDeep");
-    assert.ok(target, "deep index resolves a file created after start");
-    checks.push("deep index follows new files");
+import { gitUri } from "../src/native/content";
+
+const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+const until = async <T>(fn: () => Promise<T | undefined> | T | undefined, ms = 20000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error("Timed out");
+    await new Promise((r) => setTimeout(r, 200));
   }
-  const report = {
-    passed: true,
-    host: vscode.env.appName,
-    version: vscode.version,
-    checks,
+};
+
+export async function run() {
+  const ext = vscode.extensions.all.find((e) => e.packageJSON.name === "changes-workbench")!;
+  const api = await ext.activate();
+  const results: string[] = [];
+  const check = async (name: string, fn: () => Promise<void>) => {
+    const t = Date.now();
+    await fn();
+    results.push(`✔ ${name} (${Date.now() - t} ms)`);
   };
-  await fs.mkdir(path.join(process.env.CHANGES_PROJECT_ROOT!, "test-results"), {
-    recursive: true,
+
+  await check("changes list submodule files under their folder", async () => {
+    const [repo] = await api.repos.all();
+    const snap = await repo.read(true);
+    const paths = snap.changes.map((c: { path: string }) => c.path).sort();
+    assert.deepEqual(snap.submodules, ["libs/core"]);
+    assert.ok(paths.includes("src/App.kt"), paths.join());
+    assert.ok(paths.includes("libs/core/Core.kt"), paths.join());
+    assert.ok(paths.includes("notes.txt"), paths.join());
+    const top = await api.changes.getChildren();
+    const changes = await api.changes.getChildren(top[0]);
+    const labels = changes.map((n: any) => api.changes.getTreeItem(n).label);
+    assert.ok(labels.includes("libs/core"), JSON.stringify(labels));
   });
-  await fs.writeFile(
-    path.join(
-      process.env.CHANGES_PROJECT_ROOT!,
-      "test-results",
-      vscode.env.appName.toLowerCase().includes("cursor")
-        ? "cursor.json"
-        : "desktop.json",
-    ),
-    JSON.stringify(report, null, 2),
-  );
-  console.log("DESKTOP SMOKE PASSED", JSON.stringify(report));
+
+  await check("unsaved edits appear as changes", async () => {
+    const doc = await vscode.workspace.openTextDocument(path.join(root, "README.md"));
+    const editor = await vscode.window.showTextDocument(doc);
+    await editor.edit((e) => e.insert(new vscode.Position(0, 0), "unsaved "));
+    const [repo] = await api.repos.all();
+    await until(async () => (await repo.read()).changes.find((c: any) => c.path === "README.md" && c.dirty));
+    await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+  });
+
+  await check("HEAD and commit contents are served, inside submodules too", async () => {
+    const head = await vscode.workspace.openTextDocument(gitUri({ root, path: "src/App.kt", ref: "HEAD" }));
+    assert.equal(head.getText(), "fun main() = println(1)\n");
+    const sub = await vscode.workspace.openTextDocument(gitUri({ root, path: "libs/core/Core.kt", ref: "HEAD" }));
+    assert.equal(sub.getText(), "object Core\n");
+    const link = await vscode.workspace.openTextDocument(gitUri({ root, path: "libs/core", ref: "HEAD" }));
+    assert.match(link.getText(), /^Subproject commit [0-9a-f]{40}/);
+  });
+
+  await check("a change opens in the native diff and Alt+Right moves to the next file", async () => {
+    const top = await api.changes.getChildren();
+    const files: any[] = [];
+    const walk = async (n: any) => {
+      const kids = await api.changes.getChildren(n);
+      if (!kids.length && n.kind === "file") files.push(n);
+      for (const k of kids) await walk(k);
+    };
+    await walk(top[0]);
+    await vscode.commands.executeCommand("changesWorkbench.changes.open", files[0]);
+    await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff);
+    const first = (vscode.window.tabGroups.activeTabGroup.activeTab!.input as vscode.TabInputTextDiff).modified.toString();
+    await vscode.commands.executeCommand("changesWorkbench.nextFile");
+    await until(() => {
+      const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+      return input instanceof vscode.TabInputTextDiff && input.modified.toString() !== first;
+    });
+    await vscode.commands.executeCommand("changesWorkbench.changes.showAll");
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  });
+
+  await check("commits page in with their files", async () => {
+    const commits = await api.commits.getChildren();
+    assert.equal(commits[0].commit.subject, "add app");
+    assert.equal(commits.length, 2);
+    const files = await api.commits.getChildren(commits[0]);
+    assert.deepEqual(files.map((f: any) => f.file.path).sort(), ["src/App.kt"]);
+    const item = await api.commits.resolveTreeItem(api.commits.getTreeItem(commits[0]), commits[0]);
+    assert.match((item.tooltip as vscode.MarkdownString).value, /Body/);
+    await vscode.commands.executeCommand("changesWorkbench.commits.openFile", files[0]);
+    await vscode.commands.executeCommand("changesWorkbench.fileHistory", vscode.Uri.file(path.join(root, "src/App.kt")));
+    const history = await api.commits.getChildren();
+    assert.deepEqual(history.map((n: any) => n.commit.subject), ["add app"]);
+  });
+
+  await check("blame names the author per line, and of unsaved lines", async () => {
+    const doc = await vscode.workspace.openTextDocument(path.join(root, "src/App.kt"));
+    const blame = await api.blame.blame(doc);
+    assert.equal(blame.lines[0].local, true);
+    const committed = await vscode.workspace.openTextDocument(path.join(root, "README.md"));
+    const b2 = await api.blame.blame(committed);
+    assert.equal(b2.lines[0].author, "Ana Souza");
+    await vscode.window.showTextDocument(committed);
+    await vscode.commands.executeCommand("changesWorkbench.toggleBlame");
+    await vscode.commands.executeCommand("changesWorkbench.toggleBlame");
+  });
+
+  await check("run configurations run their Before launch steps first", async () => {
+    const apps = await until(async () => {
+      const nodes = await api.apps.getChildren();
+      return nodes.find((n: any) => n.run?.name === "Hello") && nodes;
+    });
+    const hello = apps.find((n: any) => n.run?.name === "Hello");
+    const steps = await api.apps.getChildren(hello);
+    assert.deepEqual(steps.map((s: any) => s.label), ["Run 'Prepare'", "echo main >> out.txt"]);
+    await vscode.commands.executeCommand("changesWorkbench.run", hello);
+    const out = await until(async () => {
+      const text = await fs.readFile(path.join(root, "out.txt"), "utf8").catch(() => "");
+      return text.includes("main") && text;
+    });
+    assert.equal(out, "prepare\nmain\n");
+    // The configuration used becomes the selected one and moves up.
+    const again = await api.apps.getChildren();
+    assert.equal(again[0].run.name, "Hello");
+  });
+
+  await fs.writeFile(path.join(root, "..", "desktop-results.txt"), results.join("\n") + "\n");
 }

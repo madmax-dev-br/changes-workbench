@@ -1,0 +1,809 @@
+import * as vscode from "vscode";
+import fs from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import {
+  androidTargets,
+  findAdb,
+  forwardJdwp,
+  jvmTargets,
+  removeForward,
+  sourcePaths,
+  type DebugTarget,
+} from "../host/debug";
+import { plan, script, windowsScript, type Plan } from "../host/plan";
+import { run as exec } from "../host/process";
+import {
+  INIT_SCRIPT,
+  buildCommand,
+  defaultVariant,
+  findModules,
+  installWithVariant,
+  loadRuns,
+  parseVariantIds,
+  parseVariants,
+  withVariant,
+  type BuildModule,
+  type RunConfiguration,
+} from "../host/runs";
+import type { Devices } from "./devices";
+import type { Repos } from "./repos";
+import { debounce, errorMessage, safe } from "./util";
+
+type Mode = "run" | "debug" | "build";
+type Node =
+  | { kind: "root"; root: string }
+  | { kind: "app"; root: string; run: RunConfiguration }
+  | { kind: "more"; root: string; runs: RunConfiguration[] }
+  | { kind: "step"; label: string; detail?: string; icon: string; tooltip?: string }
+  | { kind: "message"; text: string };
+interface Usage {
+  count: number;
+  last: number;
+}
+const TYPE_LABEL: Record<string, string> = {
+  GradleRunConfiguration: "Gradle",
+  MavenRunConfiguration: "Maven",
+  ShConfigurationType: "Shell",
+  "js.build_tools.npm": "npm",
+  PythonConfigurationType: "Python",
+  Application: "Application",
+  JetRunConfigurationType: "Kotlin",
+  SpringBootApplicationConfigurationType: "Spring Boot",
+  AndroidRunConfigurationType: "Android App",
+  CompoundRunConfigurationType: "Compound",
+};
+const TYPE_ICON: Record<string, string> = {
+  AndroidRunConfigurationType: "device-mobile",
+  GradleRunConfiguration: "symbol-property",
+  MavenRunConfiguration: "symbol-property",
+  ShConfigurationType: "terminal",
+  "js.build_tools.npm": "package",
+  PythonConfigurationType: "symbol-misc",
+  CompoundRunConfigurationType: "layers",
+};
+const win = process.platform === "win32";
+
+/**
+ * IntelliJ run configurations and Android apps: the ones you use most on top, Run / Debug /
+ * Build on each, "Before launch" steps executed in order, and the target phone or emulator.
+ */
+export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
+  private emitter = new vscode.EventEmitter<Node | undefined>();
+  readonly onDidChangeTreeData = this.emitter.event;
+  readonly view: vscode.TreeView<Node>;
+  private configs = new Map<string, RunConfiguration[]>();
+  private loads = new Map<string, Promise<RunConfiguration[]>>();
+  private modules = new Map<string, Promise<BuildModule[]>>();
+  private executions = new Map<string, vscode.TaskExecution>();
+  private variantLoads = new Map<string, Promise<string[]>>();
+  private filter = "";
+  private subs: vscode.Disposable[] = [];
+  private runStatus = vscode.window.createStatusBarItem("changesWorkbench.run", vscode.StatusBarAlignment.Left, 100);
+  private debugStatus = vscode.window.createStatusBarItem("changesWorkbench.debug", vscode.StatusBarAlignment.Left, 99);
+  private log = vscode.window.createOutputChannel("Changes Workbench", { log: true });
+
+  constructor(
+    private context: vscode.ExtensionContext,
+    private repos: Repos,
+    private devices: Devices,
+  ) {
+    this.runStatus.name = "Run configuration";
+    this.debugStatus.name = "Debug configuration";
+    this.debugStatus.text = "$(debug-alt)";
+    this.debugStatus.command = "changesWorkbench.debug";
+    this.view = vscode.window.createTreeView("changesWorkbench.apps", { treeDataProvider: this });
+    const reload = debounce(() => {
+      for (const root of this.configs.keys()) void this.load(root, true);
+    }, 1500);
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      "**/{.run/*.xml,.idea/runConfigurations/*.xml,.idea/workspace.xml,build.gradle,build.gradle.kts,settings.gradle,settings.gradle.kts,pom.xml}",
+    );
+    watcher.onDidChange(reload);
+    watcher.onDidCreate(reload);
+    watcher.onDidDelete(reload);
+    this.subs.push(
+      this.view,
+      this.emitter,
+      this.runStatus,
+      this.debugStatus,
+      this.log,
+      watcher,
+      devices.onDidChange(() => this.updateStatus()),
+      repos.onDidChangeRepos(() => this.emitter.fire(undefined)),
+      vscode.tasks.onDidStartTask((e) => this.track(e.execution, true)),
+      vscode.tasks.onDidEndTask((e) => this.track(e.execution, false)),
+      vscode.commands.registerCommand("changesWorkbench.run", safe((n?: Node) => this.start("run", n))),
+      vscode.commands.registerCommand("changesWorkbench.debug", safe((n?: Node) => this.start("debug", n))),
+      vscode.commands.registerCommand("changesWorkbench.build", safe((n?: Node) => this.start("build", n))),
+      vscode.commands.registerCommand("changesWorkbench.stop", safe((n?: Node) => this.stop(n))),
+      vscode.commands.registerCommand("changesWorkbench.selectRun", safe(() => this.pick())),
+      vscode.commands.registerCommand("changesWorkbench.apps.select", safe((n: Node) => this.select(n))),
+      vscode.commands.registerCommand("changesWorkbench.selectVariant", safe((n?: Node) => this.pickVariant(n))),
+      vscode.commands.registerCommand("changesWorkbench.apps.filter", safe(() => this.askFilter())),
+      vscode.commands.registerCommand("changesWorkbench.apps.clearFilter", () => this.setFilter("")),
+      vscode.commands.registerCommand("changesWorkbench.apps.refresh", safe(() => this.reloadAll())),
+      vscode.commands.registerCommand("changesWorkbench.apps.openConfig", safe((n: Node) => this.openConfig(n))),
+      vscode.commands.registerCommand("changesWorkbench.attachDebugger", safe(() => this.attachToProcess())),
+    );
+    void this.init();
+  }
+  private async init() {
+    const repos = await this.repos.all();
+    for (const repo of repos) {
+      const cached = this.context.workspaceState.get<RunConfiguration[]>(`apps:${repo.root}`);
+      if (cached) this.configs.set(repo.root, cached);
+      // Read the configurations again in the background: the cached list shows meanwhile.
+      if (cached) setTimeout(() => void this.load(repo.root, true).catch(() => {}), 3000);
+      else void this.load(repo.root, true).catch(() => {});
+      if (cached?.some((r) => r.android)) {
+        this.devices.setAdb(findAdb([...new Set(cached.filter((r) => r.android).map((r) => r.cwd))]));
+        this.devices.start();
+      }
+    }
+    this.updateStatus();
+  }
+  private get initScript() {
+    return path.join(this.context.globalStorageUri.fsPath, "changes-workbench-run.gradle");
+  }
+  private async load(root: string, fresh = false): Promise<RunConfiguration[]> {
+    const have = this.configs.get(root);
+    if (have && !fresh) return have;
+    let job = this.loads.get(root);
+    if (!job) {
+      job = loadRuns(root, this.initScript)
+        .then(async (runs) => {
+          this.configs.set(root, runs);
+          await this.context.workspaceState.update(`apps:${root}`, runs);
+          this.modules.delete(root);
+          if (runs.some((r) => r.android)) {
+            this.devices.setAdb(findAdb([...new Set(runs.filter((r) => r.android).map((r) => r.cwd))]));
+            this.devices.start();
+          }
+          this.emitter.fire(undefined);
+          this.updateStatus();
+          return runs;
+        })
+        .finally(() => this.loads.delete(root));
+      this.loads.set(root, job);
+    }
+    return have && !fresh ? have : job;
+  }
+  private async reloadAll() {
+    await Promise.all((await this.repos.all()).map((r) => this.load(r.root, true)));
+  }
+  private moduleList(root: string) {
+    let m = this.modules.get(root);
+    if (!m) this.modules.set(root, (m = findModules(root)));
+    return m;
+  }
+
+  // ── Usage: the configurations you run most (and most recently) come first ─────────────
+  private usage(root: string): Record<string, Usage> {
+    return this.context.workspaceState.get(`apps.usage:${root}`, {});
+  }
+  private score(u?: Usage) {
+    if (!u) return 0;
+    const days = (Date.now() - u.last) / 86400000;
+    return u.count * Math.pow(0.5, days / 14) + (days < 1 ? 5 : 0);
+  }
+  private async used(root: string, name: string) {
+    const all = this.usage(root);
+    const u = all[name] ?? { count: 0, last: 0 };
+    all[name] = { count: u.count + 1, last: Date.now() };
+    await this.context.workspaceState.update(`apps.usage:${root}`, all);
+    await this.context.workspaceState.update(`selectedRun:${root}`, name);
+  }
+  private sorted(root: string, runs: RunConfiguration[]) {
+    const usage = this.usage(root);
+    return runs
+      .slice()
+      .sort((a, b) => this.score(usage[b.name]) - this.score(usage[a.name]) || a.name.localeCompare(b.name));
+  }
+
+  // ── Selection ─────────────────────────────────────────────────────────────────────────
+  private async selection(): Promise<{ root: string; run: RunConfiguration } | undefined> {
+    const repo = await this.repos.active();
+    const roots = repo ? [repo.root, ...this.configs.keys()] : [...this.configs.keys()];
+    for (const root of roots) {
+      const name = this.context.workspaceState.get<string>(`selectedRun:${root}`);
+      const run = (this.configs.get(root) ?? []).find((r) => r.name === name);
+      if (run) return { root, run };
+    }
+  }
+  private async select(n: Node) {
+    if (n.kind !== "app") return;
+    await this.context.workspaceState.update(`selectedRun:${n.root}`, n.run.name);
+    const repo = this.repos.of(n.root);
+    if (repo) this.repos.choose(repo);
+    this.updateStatus();
+    this.emitter.fire(undefined);
+    if (n.run.android?.variants && !this.cachedVariants(n.run)) void this.loadVariants(n.run).catch(() => {});
+  }
+  private updateStatus() {
+    void this.selection().then((sel) => {
+      const total = [...this.configs.values()].reduce((n, r) => n + r.length, 0);
+      void vscode.commands.executeCommand("setContext", "changesWorkbench.hasRuns", total > 0);
+      void vscode.commands.executeCommand(
+        "setContext",
+        "changesWorkbench.hasAndroid",
+        [...this.configs.values()].some((runs) => runs.some((r) => r.android)),
+      );
+      if (!total) {
+        this.runStatus.hide();
+        this.debugStatus.hide();
+        return;
+      }
+      if (!sel) {
+        this.runStatus.text = "$(play) Select app";
+        this.runStatus.command = "changesWorkbench.selectRun";
+        this.runStatus.tooltip = "Choose a run configuration";
+        this.debugStatus.hide();
+      } else {
+        const running = this.executions.has(`${sel.root}\0${sel.run.name}`);
+        const variant = this.variant(sel.root, sel.run);
+        this.runStatus.text = `$(${running ? "debug-restart" : "play"}) ${sel.run.name}${variant ? ` · ${variant}` : ""}`;
+        this.runStatus.command = "changesWorkbench.run";
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = { enabledCommands: ["changesWorkbench.selectRun", "changesWorkbench.build", "changesWorkbench.selectVariant"] };
+        md.appendMarkdown(`**${running ? "Rerun" : "Run"} ${sel.run.name}**\n\n`);
+        md.appendMarkdown(`[$(list-selection) Change](command:changesWorkbench.selectRun)`);
+        if (sel.run.build) md.appendMarkdown(` · [$(tools) Build](command:changesWorkbench.build)`);
+        if (sel.run.android?.variants) md.appendMarkdown(` · [$(versions) Variant](command:changesWorkbench.selectVariant)`);
+        this.runStatus.tooltip = md;
+        this.debugStatus.tooltip = sel.run.debug ? `Debug ${sel.run.name}` : "Attach debugger to a running app or JVM";
+        this.debugStatus.command = sel.run.debug ? "changesWorkbench.debug" : "changesWorkbench.attachDebugger";
+        this.debugStatus.show();
+      }
+      this.runStatus.show();
+      void vscode.commands.executeCommand("setContext", "changesWorkbench.androidRun", Boolean(sel?.run.android?.variants));
+    });
+  }
+
+  // ── Tree ──────────────────────────────────────────────────────────────────────────────
+  async getChildren(node?: Node): Promise<Node[]> {
+    if (!node) {
+      const repos = await this.repos.all();
+      if (!repos.length) return [{ kind: "message", text: "Open a folder with a Git repository." }];
+      if (repos.length > 1) return repos.filter((r) => this.configs.get(r.root)?.length !== 0).map((r) => ({ kind: "root", root: r.root }));
+      return this.apps(repos[0].root);
+    }
+    if (node.kind === "root") return this.apps(node.root);
+    if (node.kind === "more") return node.runs.map((run) => ({ kind: "app", root: node.root, run }));
+    if (node.kind === "app") return this.steps(node.root, node.run);
+    return [];
+  }
+  private async apps(root: string): Promise<Node[]> {
+    const runs = this.configs.get(root) ?? (await this.load(root));
+    if (!runs.length) return [{ kind: "message", text: "No run configurations (.run/*.xml) or Android apps found." }];
+    if (this.filter) {
+      const f = this.filter.toLowerCase();
+      const hits = this.sorted(root, runs).filter((r) => fuzzy(f, r.name.toLowerCase()));
+      return hits.length ? hits.map((run) => ({ kind: "app", root, run })) : [{ kind: "message", text: `Nothing matches “${this.filter}”.` }];
+    }
+    const visible = Math.max(1, vscode.workspace.getConfiguration("changesWorkbench.apps").get("visible", 6));
+    const sorted = this.sorted(root, runs);
+    if (sorted.length <= visible + 1) return sorted.map((run) => ({ kind: "app", root, run }));
+    const rest = sorted.slice(visible).sort((a, b) => a.name.localeCompare(b.name));
+    return [...sorted.slice(0, visible).map((run): Node => ({ kind: "app", root, run })), { kind: "more", root, runs: rest }];
+  }
+  /** What ▶ will do, step by step: IntelliJ's "Before launch" list plus the run itself. */
+  private steps(root: string, run: RunConfiguration): Node[] {
+    const nodes: Node[] = [];
+    for (const step of run.before ?? [])
+      nodes.push({
+        kind: "step",
+        label: step.label,
+        detail: step.skipped ? (step.skipped.startsWith("Included") ? "included" : "skipped") : undefined,
+        icon: step.skipped ? (step.skipped.startsWith("Included") ? "check" : "circle-slash") : "arrow-small-right",
+        tooltip: step.skipped ?? step.command,
+      });
+    if (run.compound) nodes.push({ kind: "step", label: `Starts: ${run.compound.join(", ")}`, icon: "layers" });
+    const command = withVariant(run, this.variant(root, run));
+    if (command) nodes.push({ kind: "step", label: command, icon: "play", tooltip: `${command}\n\nin ${run.cwd}` });
+    else if (run.reason) nodes.push({ kind: "step", label: run.reason, icon: "warning" });
+    return nodes;
+  }
+  getTreeItem(node: Node): vscode.TreeItem {
+    switch (node.kind) {
+      case "root": {
+        const item = new vscode.TreeItem(path.basename(node.root), vscode.TreeItemCollapsibleState.Expanded);
+        item.iconPath = new vscode.ThemeIcon("repo");
+        return item;
+      }
+      case "message": {
+        const item = new vscode.TreeItem(node.text);
+        item.iconPath = new vscode.ThemeIcon("info");
+        return item;
+      }
+      case "more": {
+        const item = new vscode.TreeItem(`More (${node.runs.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+        item.id = `more:${node.root}`;
+        item.iconPath = new vscode.ThemeIcon("ellipsis");
+        item.tooltip = "Less used configurations. Use the filter to find one quickly.";
+        return item;
+      }
+      case "step": {
+        const item = new vscode.TreeItem(node.label);
+        item.description = node.detail;
+        item.iconPath = new vscode.ThemeIcon(node.icon);
+        item.tooltip = node.tooltip;
+        return item;
+      }
+      case "app": {
+        const r = node.run;
+        const key = `${node.root}\0${r.name}`;
+        const running = this.executions.has(key);
+        const selected = this.context.workspaceState.get<string>(`selectedRun:${node.root}`) === r.name;
+        const runnable = Boolean(r.command || r.compound?.length);
+        const item = new vscode.TreeItem(r.name, vscode.TreeItemCollapsibleState.Collapsed);
+        item.id = `app:${key}`;
+        const variant = this.variant(node.root, r);
+        item.description = [variant, TYPE_LABEL[r.type] ?? r.type.replace(/ConfigurationType$|RunConfiguration$/, ""), running && "running"]
+          .filter(Boolean)
+          .join(" · ");
+        item.iconPath = new vscode.ThemeIcon(
+          running ? "sync~spin" : runnable ? (TYPE_ICON[r.type] ?? "play-circle") : "circle-slash",
+          selected ? new vscode.ThemeColor("charts.green") : undefined,
+        );
+        const md = new vscode.MarkdownString(undefined, true);
+        md.appendMarkdown(`**${r.name}**${selected ? " (selected)" : ""}\n\n`);
+        if (r.before?.length) md.appendMarkdown(`Before launch: ${r.before.map((b) => b.label).join(" → ")}\n\n`);
+        md.appendCodeblock(withVariant(r, variant) ?? r.reason ?? "", "sh");
+        item.tooltip = md;
+        item.command = { command: "changesWorkbench.apps.select", title: "Select", arguments: [node] };
+        item.contextValue = [
+          "app",
+          runnable && "runnable",
+          r.debug && "debuggable",
+          r.build && "buildable",
+          running && "running",
+          r.android?.variants && "variants",
+        ]
+          .filter(Boolean)
+          .join(".");
+        return item;
+      }
+    }
+  }
+
+  // ── Variants (Android product flavors) ────────────────────────────────────────────────
+  private cachedVariants(run: RunConfiguration) {
+    return run.android?.variants ? this.context.workspaceState.get<string[]>(`variants:${run.android.module}`) : undefined;
+  }
+  private variant(root: string, run: RunConfiguration) {
+    const variants = this.cachedVariants(run);
+    if (!variants) return undefined;
+    const saved = this.context.workspaceState.get<string>(`variant:${root}\0${run.name}`);
+    return saved && variants.includes(saved) ? saved : defaultVariant(variants);
+  }
+  private loadVariants(run: RunConfiguration, fresh = false): Promise<string[]> {
+    const { module, variants: command } = run.android!;
+    const cached = this.cachedVariants(run);
+    if (cached && !fresh) return Promise.resolve(cached);
+    let job = this.variantLoads.get(module);
+    if (job) return job;
+    job = Promise.resolve(vscode.window
+      .withProgress({ location: vscode.ProgressLocation.Window, title: `Reading build variants of ${run.name}` }, async () => {
+        await this.writeInitScript();
+        const out = (await exec(win ? "cmd.exe" : "/bin/sh", win ? ["/d", "/s", "/c", command!] : ["-c", command!], run.cwd, {
+          env: run.env,
+          timeout: 15 * 60_000,
+        })).toString();
+        const found = parseVariants(out);
+        await this.context.workspaceState.update(`variantIds:${module}`, parseVariantIds(out));
+        await this.context.workspaceState.update(`variants:${module}`, found);
+        return found;
+      })
+      .then(
+        (v) => v,
+        (e) => {
+          this.log.error(`Build variants of ${run.name}: ${errorMessage(e)}`);
+          void vscode.window.showErrorMessage(`Could not read the build variants of '${run.name}'.`, "Show Log").then((c) => c && this.log.show());
+          throw e;
+        },
+      ));
+    this.variantLoads.set(module, job);
+    void job!.finally(() => {
+      this.variantLoads.delete(module);
+      this.emitter.fire(undefined);
+      this.updateStatus();
+    }).catch(() => {});
+    return job!;
+  }
+  private async pickVariant(n?: Node): Promise<void> {
+    const sel = n?.kind === "app" ? { root: n.root, run: n.run } : await this.selection();
+    if (!sel?.run.android?.variants) {
+      void vscode.window.showInformationMessage(
+        sel?.run.android ? `'${sel.run.name}' has no product flavors: it installs the debug build.` : "Select an Android app first.",
+      );
+      return;
+    }
+    const reload = "$(refresh) Reload build variants";
+    const current = this.variant(sel.root, sel.run);
+    const variants = await this.loadVariants(sel.run);
+    const picked = await vscode.window.showQuickPick(
+      [...variants.map((label) => ({ label, description: label === current ? "selected" : undefined })), { label: reload }],
+      { title: `Build variant of '${sel.run.name}'` },
+    );
+    if (!picked) return;
+    if (picked.label === reload) {
+      await this.loadVariants(sel.run, true);
+      return this.pickVariant(n);
+    }
+    await this.context.workspaceState.update(`variant:${sel.root}\0${sel.run.name}`, picked.label);
+    this.emitter.fire(undefined);
+    this.updateStatus();
+  }
+
+  // ── Filter and quick pick ─────────────────────────────────────────────────────────────
+  private setFilter(text: string) {
+    this.filter = text;
+    this.view.description = text ? `filter: ${text}` : undefined;
+    void vscode.commands.executeCommand("setContext", "changesWorkbench.appsFiltered", Boolean(text));
+    this.emitter.fire(undefined);
+  }
+  private async askFilter() {
+    const value = await vscode.window.showInputBox({ title: "Filter apps", value: this.filter, placeHolder: "Part of the name" });
+    if (value !== undefined) this.setFilter(value.trim());
+  }
+  /** Search every configuration (most used first) and run, debug or just select it. */
+  private async pick() {
+    const repos = await this.repos.all();
+    type Item = vscode.QuickPickItem & { root: string; run: RunConfiguration };
+    const runButton = { iconPath: new vscode.ThemeIcon("play"), tooltip: "Run" };
+    const debugButton = { iconPath: new vscode.ThemeIcon("debug-alt"), tooltip: "Debug" };
+    const items: Item[] = [];
+    for (const repo of repos)
+      for (const run of this.sorted(repo.root, this.configs.get(repo.root) ?? (await this.load(repo.root))))
+        items.push({
+          label: `$(${TYPE_ICON[run.type] ?? "play-circle"}) ${run.name}`,
+          description: [TYPE_LABEL[run.type], repos.length > 1 && repo.name].filter(Boolean).join(" · "),
+          detail: run.before?.length ? `Before: ${run.before.map((b) => b.label).join(" → ")}` : undefined,
+          root: repo.root,
+          run,
+          buttons: run.debug ? [runButton, debugButton] : [runButton],
+        });
+    const qp = vscode.window.createQuickPick<Item>();
+    qp.title = "Run configuration";
+    qp.placeholder = items.length ? "Type to filter · Enter selects · ▶ runs · 🐞 debugs" : "No run configurations found";
+    qp.items = items;
+    qp.matchOnDescription = true;
+    const done = new Promise<{ item: Item; mode?: Mode } | undefined>((resolve) => {
+      qp.onDidAccept(() => resolve(qp.selectedItems[0] && { item: qp.selectedItems[0] }));
+      qp.onDidTriggerItemButton((e) => resolve({ item: e.item, mode: e.button === debugButton ? "debug" : "run" }));
+      qp.onDidHide(() => resolve(undefined));
+    });
+    qp.show();
+    const result = await done;
+    qp.dispose();
+    if (!result) return;
+    const node: Node = { kind: "app", root: result.item.root, run: result.item.run };
+    await this.select(node);
+    if (result.mode) await this.start(result.mode, node);
+  }
+  private async openConfig(n: Node) {
+    if (n.kind !== "app") return;
+    const doc = await vscode.workspace.openTextDocument(n.run.file);
+    const editor = await vscode.window.showTextDocument(doc);
+    const at = doc.getText().indexOf(`name="${n.run.name.split(" · ")[0]}"`);
+    if (at >= 0) editor.selection = new vscode.Selection(doc.positionAt(at), doc.positionAt(at));
+  }
+
+  // ── Execution ─────────────────────────────────────────────────────────────────────────
+  private track(execution: vscode.TaskExecution, started: boolean) {
+    const def = execution.task.definition;
+    if (def.type !== "changesWorkbench") return;
+    const key = `${def.root}\0${def.name}`;
+    if (started) this.executions.set(key, execution);
+    else if (this.executions.get(key) === execution) this.executions.delete(key);
+    this.emitter.fire(undefined);
+    this.updateStatus();
+  }
+  private async stop(n?: Node) {
+    const sel = n?.kind === "app" ? { root: n.root, run: n.run } : await this.selection();
+    if (!sel) return;
+    for (const prefix of ["", "Build ", "Debug "]) await this.terminate(`${sel.root}\0${prefix}${sel.run.name}`);
+  }
+  private async terminate(key: string) {
+    const running = this.executions.get(key);
+    if (!running) return;
+    const ended = new Promise<void>((resolve) => {
+      const sub = vscode.tasks.onDidEndTask((e) => {
+        if (e.execution === running) {
+          sub.dispose();
+          resolve();
+        }
+      });
+      setTimeout(() => {
+        sub.dispose();
+        resolve();
+      }, 3000);
+    });
+    running.terminate();
+    await ended;
+  }
+  private async writeInitScript() {
+    await fs.mkdir(path.dirname(this.initScript), { recursive: true });
+    await fs.writeFile(this.initScript, INIT_SCRIPT);
+  }
+  /** Runs a plan in its own terminal; resolves with the exit code once it ends. */
+  private async execute(root: string, name: string, p: Plan, env: Record<string, string> = {}): Promise<number | undefined> {
+    if (p.steps.some((s) => s.command.includes(this.initScript))) await this.writeInitScript();
+    for (const s of p.steps) Object.assign(s.env, env);
+    await this.terminate(`${root}\0${name}`);
+    const execution = new vscode.ShellExecution(win ? windowsScript(p) : script(p), {
+      cwd: root,
+      ...(win ? {} : { executable: "/bin/sh", shellArgs: ["-c"] }),
+    });
+    const task = new vscode.Task(
+      { type: "changesWorkbench", name, root },
+      vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root)) ?? vscode.TaskScope.Workspace,
+      name,
+      "Changes Workbench",
+      execution,
+    );
+    task.presentationOptions = {
+      reveal: vscode.TaskRevealKind.Always,
+      panel: vscode.TaskPanelKind.Dedicated,
+      clear: true,
+      focus: false,
+      showReuseMessage: false,
+    };
+    const started = await vscode.tasks.executeTask(task);
+    return new Promise((resolve) => {
+      const sub = vscode.tasks.onDidEndTaskProcess((e) => {
+        if (e.execution === started) {
+          sub.dispose();
+          resolve(e.exitCode);
+        }
+      });
+    });
+  }
+  /** Run, Debug or Build the node's configuration, or the selected one. */
+  private async start(mode: Mode, n?: Node, seen = new Set<string>()) {
+    let sel = n?.kind === "app" ? { root: n.root, run: n.run } : await this.selection();
+    if (!sel) return this.pick();
+    // Always run what is on disk now.
+    const fresh = (await this.load(sel.root, seen.size === 0)).find((r) => r.name === sel!.run.name);
+    if (fresh) sel = { root: sel.root, run: fresh };
+    const { root, run } = sel;
+    await this.used(root, run.name);
+    this.updateStatus();
+    if (run.compound) {
+      if (mode !== "run") throw new Error(`'${run.name}' is a compound configuration: it can only be run.`);
+      seen.add(run.name);
+      const all = this.configs.get(root) ?? [];
+      for (const part of run.compound) {
+        const other = all.find((r) => r.name === part);
+        if (other && !seen.has(part)) await this.start("run", { kind: "app", root, run: other }, seen);
+      }
+      return;
+    }
+    if (run.android?.variants && !this.cachedVariants(run)) await this.loadVariants(run).catch(() => {});
+    const variant = this.variant(root, run);
+    const all = this.configs.get(root) ?? [];
+    const env: Record<string, string> = {};
+    let device;
+    if (run.android) {
+      device = await this.devices.target();
+      if (!device) return;
+      env.ANDROID_SERIAL = device.serial;
+    }
+    if (mode === "build") {
+      const command = buildCommand(run, variant);
+      if (!command) throw new Error(`'${run.name}' has no separate build step: run it instead.`);
+      await this.execute(root, `Build ${run.name}`, { steps: [{ label: `Build ${run.name}`, command, cwd: run.cwd, env: { ...run.env } }], skipped: [] });
+      return;
+    }
+    if (mode === "run") {
+      const command = withVariant(run, variant);
+      if (!command) throw new Error(run.reason ?? `'${run.name}' cannot run here.`);
+      await this.execute(root, run.name, plan(run, all, { command, cwd: run.cwd, env: { ...run.env } }), env);
+      return;
+    }
+    await this.debug(root, run, variant, all, env, device?.serial);
+  }
+
+  // ── Debug ─────────────────────────────────────────────────────────────────────────────
+  private async debug(
+    root: string,
+    run: RunConfiguration,
+    variant: string | undefined,
+    all: RunConfiguration[],
+    env: Record<string, string>,
+    serial?: string,
+  ) {
+    const dbg = run.debug;
+    if (!dbg) throw new Error(`'${run.name}' cannot be started in debug mode here. Use Attach Debugger instead.`);
+    if (!(await this.ensureJavaDebugger())) return;
+    const name = `Debug ${run.name}`;
+    if (dbg.kind === "android") {
+      const adb = this.devices.adb;
+      const ids = this.context.workspaceState.get<Record<string, string> | string[]>(`variantIds:${run.android!.module}`);
+      const id =
+        (variant && ids && !Array.isArray(ids) ? ids[variant] : undefined) ?? run.android!.applicationId;
+      if (!id) throw new Error(`The application ID of '${run.name}' is unknown: reload its build variants.`);
+      const install = installWithVariant(run, variant)!;
+      const code = await this.execute(root, name, plan(run, all, { label: `Install ${variant ?? "debug"}`, command: install, cwd: run.cwd, env: { ...run.env } }), env);
+      if (code !== 0) return;
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Starting ${id} for debugging…`, cancellable: true },
+        async (_, token) => {
+          const shell = (...args: string[]) => exec(adb, ["-s", serial!, "shell", ...args], os.homedir(), { timeout: 15000 });
+          const component =
+            dbg.activity
+              ? `${id}/${dbg.activity}`
+              : (await shell("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", id))
+                  .toString()
+                  .trim()
+                  .split("\n")
+                  .at(-1)
+                  ?.trim();
+          if (!component || !component.includes("/")) throw new Error(`No launcher activity found for ${id}.`);
+          await shell("am", "force-stop", id);
+          // -D: the app waits for the debugger, so breakpoints in onCreate are hit.
+          await shell("am", "start", "-D", "-n", component);
+          let pid = 0;
+          for (let i = 0; i < 40 && !pid && !token.isCancellationRequested; i++) {
+            pid = Number((await shell("pidof", id).catch(() => Buffer.from(""))).toString().trim().split(/\s+/)[0]) || 0;
+            if (!pid) await sleep(300);
+          }
+          if (!pid) throw new Error(`${id} did not start.`);
+          await this.attach(root, { kind: "android", name: id, pid, serial, device: serial }, adb);
+        },
+      );
+      return;
+    }
+    const port = dbg.kind === "flag" ? dbg.port : await freePort();
+    const agent = `-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${port}`;
+    let command = run.command!;
+    const runEnv = { ...run.env };
+    if (dbg.kind === "jvm") command = dbg.command.replace("{{JDWP}}", agent);
+    else if (dbg.kind === "flag") command = dbg.command;
+    else runEnv[dbg.key] = [runEnv[dbg.key], agent].filter(Boolean).join(" ");
+    const ended = this.execute(root, name, plan(run, all, { command, cwd: run.cwd, env: runEnv }), env);
+    let finished = false;
+    void ended.then(() => (finished = true));
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: `Waiting for ${run.name} to listen for the debugger` },
+      async () => {
+        while (!finished && !(await listening(port))) await sleep(700);
+      },
+    );
+    if (!finished) await this.attach(root, { kind: "jvm", name: run.name, pid: 0, host: "127.0.0.1", port });
+  }
+  /** Attaching uses Microsoft's Java debugger, which needs Red Hat's Java language support. */
+  private async ensureJavaDebugger() {
+    const missing = ["vscjava.vscode-java-debug", "redhat.java"].filter((id) => !vscode.extensions.getExtension(id));
+    if (!missing.length) return true;
+    const choice = await vscode.window.showInformationMessage(
+      "Debugging uses the Debugger for Java and Language Support for Java extensions.",
+      "Install",
+    );
+    if (choice !== "Install") return false;
+    for (const id of missing) await vscode.commands.executeCommand("workbench.extensions.installExtension", id);
+    return true;
+  }
+  private async attach(root: string, target: DebugTarget, adb = "adb") {
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root));
+    const config: vscode.DebugConfiguration = {
+      type: "java",
+      request: "attach",
+      name: target.kind === "android" ? `${target.name} (${target.device})` : `${target.name}${target.pid ? ` (pid ${target.pid})` : ""}`,
+      hostName: target.host ?? "localhost",
+      port: target.port,
+      timeout: 30000,
+      sourcePaths: await sourcePaths((await this.moduleList(root)).map((m) => m.dir)),
+    };
+    if (target.kind === "android") {
+      const port = await forwardJdwp(adb, target.serial!, target.pid);
+      config.port = port;
+      const sub = vscode.debug.onDidTerminateDebugSession((session) => {
+        if (session.configuration.port !== port) return;
+        sub.dispose();
+        void removeForward(adb, target.serial!, port);
+      });
+      if (!(await vscode.debug.startDebugging(folder, config))) {
+        sub.dispose();
+        await removeForward(adb, target.serial!, port);
+      }
+      return;
+    }
+    await vscode.debug.startDebugging(folder, config);
+  }
+  /** IntelliJ's Attach to Process: debuggable apps on every device, local JVMs, or host:port. */
+  private async attachToProcess() {
+    const repo = await this.repos.active();
+    if (!repo) return;
+    if (!(await this.ensureJavaDebugger())) return;
+    const root = repo.root;
+    const apps = (this.configs.get(root) ?? []).filter((r) => r.android);
+    const adb = this.devices.adb !== "adb" ? this.devices.adb : findAdb([...new Set(apps.map((r) => r.cwd))]);
+    const appIds = apps.flatMap((r) => {
+      const ids = this.context.workspaceState.get<Record<string, string> | string[]>(`variantIds:${r.android!.module}`);
+      return [...(r.android!.applicationId ? [r.android!.applicationId] : []), ...(ids ? Object.values(ids) : [])];
+    });
+    type Item = vscode.QuickPickItem & { target?: DebugTarget; remote?: boolean };
+    const remote: Item = { label: "$(plug) Remote JVM…", description: "host:port", remote: true };
+    const qp = vscode.window.createQuickPick<Item>();
+    qp.title = "Attach Debugger to Process";
+    qp.busy = true;
+    qp.items = [remote];
+    qp.show();
+    const chosen = new Promise<Item | undefined>((resolve) => {
+      qp.onDidAccept(() => resolve(qp.selectedItems[0]));
+      qp.onDidHide(() => resolve(undefined));
+    });
+    void Promise.all([androidTargets(adb, appIds), jvmTargets()]).then(([android, jvms]) => {
+      const items: Item[] = [];
+      let device = "";
+      for (const t of android) {
+        if (t.serial !== device) {
+          device = t.serial!;
+          items.push({ label: `${t.device} (${t.serial})`, kind: vscode.QuickPickItemKind.Separator });
+        }
+        items.push({ label: `$(device-mobile) ${t.name}`, description: `pid ${t.pid}${t.project ? " · this project" : ""}`, target: t });
+      }
+      if (jvms.length) items.push({ label: "Java (local)", kind: vscode.QuickPickItemKind.Separator });
+      for (const t of jvms) items.push({ label: `$(coffee) ${t.name}`, description: `pid ${t.pid} · ${t.host}:${t.port}`, target: t });
+      items.push({ label: "", kind: vscode.QuickPickItemKind.Separator }, remote);
+      qp.items = items;
+      qp.placeholder = android.length || jvms.length ? "Choose a process" : "No debuggable processes found";
+      qp.busy = false;
+    });
+    const item = await chosen;
+    qp.dispose();
+    if (!item) return;
+    if (item.remote) {
+      const address = await vscode.window.showInputBox({
+        title: "Attach to Remote JVM",
+        value: "localhost:5005",
+        validateInput: (v) => (/^[\w.-]+:\d+$/.test(v.trim()) ? undefined : "Use host:port"),
+      });
+      if (!address) return;
+      const [host, port] = address.trim().split(":");
+      return this.attach(root, { kind: "jvm", name: address.trim(), pid: 0, host, port: Number(port) });
+    }
+    if (item.target) await this.attach(root, item.target, adb);
+  }
+  dispose() {
+    for (const s of this.subs) s.dispose();
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Letters of `query` in order inside `text` ("mkt" matches "my-kotlin-tool"). */
+function fuzzy(query: string, text: string) {
+  if (text.includes(query)) return true;
+  let at = 0;
+  for (const ch of query.replace(/\s+/g, "")) {
+    at = text.indexOf(ch, at) + 1;
+    if (!at) return false;
+  }
+  return true;
+}
+function freePort() {
+  return new Promise<number>((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as net.AddressInfo).port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+/** Whether something listens on the port, checked without connecting (a JDWP agent accepts one client). */
+async function listening(port: number) {
+  try {
+    if (win) {
+      const out = (await exec("netstat", ["-ano", "-p", "TCP"], os.homedir(), { timeout: 5000 })).toString();
+      return new RegExp(`:${port}\\s+\\S+\\s+LISTENING`).test(out);
+    }
+    const out = await exec("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], os.homedir(), { timeout: 5000 });
+    return out.toString().trim().length > 0;
+  } catch {
+    return false;
+  }
+}

@@ -5,11 +5,11 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "esModuleInterop": true,
-    "jsx": "react-jsx",
+    
     "lib": ["ES2022", "DOM"],
     "types": ["node", "vscode"],
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }
