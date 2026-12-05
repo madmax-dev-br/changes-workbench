@@ -6,6 +6,7 @@ import type { Navigator, NavEntry } from "./nav";
 import { STATUS_NAME as STATUS, statusColor } from "./colors";
 import type { Repo, Repos } from "./repos";
 import { safe } from "./util";
+import { conflictDescription, operationName } from "./vcs";
 
 export const CHANGE_SCHEME = "cwchange";
 /** A tree resource: keeps the file name (for icons) and carries the status (for colors). */
@@ -14,7 +15,7 @@ const resource = (file: string, status: string) =>
 
 type Node =
   | { kind: "repo"; repo: Repo }
-  | { kind: "group"; repo: Repo; group: "changes" | "unversioned"; changes: Change[] }
+  | { kind: "group"; repo: Repo; group: "conflicts" | "changes" | "unversioned"; changes: Change[] }
   | {
       kind: "folder";
       repo: Repo;
@@ -124,6 +125,7 @@ export class ChangesView implements vscode.TreeDataProvider<Node>, vscode.FileDe
     this.view.badge = count ? { value: count, tooltip: `${count} changed files` } : undefined;
     this.view.description =
       repos.length === 1 && repos[0].snapshot ? repos[0].snapshot.branch : undefined;
+    void vscode.commands.executeCommand("setContext", "changesWorkbench.gitOperation", repos.some((r) => r.snapshot?.operation));
     this.emitter.fire(undefined);
     this.decoEmitter.fire(undefined);
   }
@@ -144,9 +146,13 @@ export class ChangesView implements vscode.TreeDataProvider<Node>, vscode.FileDe
   }
   private groups(repo: Repo): Node[] {
     const changes = repo.snapshot?.changes ?? [];
-    const tracked = changes.filter((c) => c.status !== "?");
+    const conflicts = changes.filter((c) => c.status === "U");
+    const tracked = changes.filter((c) => c.status !== "?" && c.status !== "U");
     const unversioned = changes.filter((c) => c.status === "?");
-    const groups: Node[] = [{ kind: "group", repo, group: "changes", changes: tracked }];
+    const groups: Node[] = [];
+    // Android Studio's Conflicts: on top while a merge or rebase waits, with Merge…, the wand and Abort.
+    if (conflicts.length || repo.snapshot?.operation) groups.push({ kind: "group", repo, group: "conflicts", changes: conflicts });
+    groups.push({ kind: "group", repo, group: "changes", changes: tracked });
     if (unversioned.length) groups.push({ kind: "group", repo, group: "unversioned", changes: unversioned });
     return groups;
   }
@@ -227,6 +233,22 @@ export class ChangesView implements vscode.TreeDataProvider<Node>, vscode.FileDe
         return item;
       }
       case "group": {
+        if (node.group === "conflicts") {
+          const op = node.repo.snapshot?.operation;
+          const n = node.changes.length;
+          const item = new vscode.TreeItem(
+            n ? "Merge Conflicts" : `${op ? operationName(op) : "Merge"} in Progress`,
+            n ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None,
+          );
+          item.id = `group:${node.repo.root}:conflicts`;
+          item.iconPath = new vscode.ThemeIcon(n ? "warning" : "git-merge", new vscode.ThemeColor(n ? "list.warningForeground" : "gitDecoration.modifiedResourceForeground"));
+          item.description = n ? `${n} file${n === 1 ? "" : "s"}${op ? ` · ${operationName(op).toLowerCase()}` : ""}` : "all conflicts resolved";
+          item.tooltip = n
+            ? "Click a file to open the merge window. The wand resolves the simple conflicts of every file."
+            : `Every conflict is resolved: ${op === "rebase" ? "continue the rebase" : "conclude the merge"}, or abort it.`;
+          item.contextValue = `conflicts.${op ?? "none"}.${n ? "open" : "done"}`;
+          return item;
+        }
         const label = node.group === "changes" ? "Changes" : "Unversioned Files";
         const item = new vscode.TreeItem(
           label,
@@ -267,10 +289,16 @@ export class ChangesView implements vscode.TreeDataProvider<Node>, vscode.FileDe
         if (this.flat && dir !== ".") parts.push(dir);
         if (c.oldPath) parts.push(`← ${path.basename(c.oldPath)}`);
         if (c.dirty) parts.push("unsaved");
+        if (c.status === "U") parts.push(conflictDescription(c));
         item.description = parts.join(" · ") || undefined;
         item.tooltip = `${c.path}${c.oldPath ? `\nRenamed from ${c.oldPath}` : ""}\n${STATUS[c.status]}${c.dirty ? " · unsaved" : ""}`;
         item.command = { command: "changesWorkbench.changes.open", title: "Show Diff", arguments: [node] };
         item.contextValue = c.status === "D" || c.submodule ? "change" : "change.file";
+        if (c.status === "U") {
+          const both = c.index + c.worktree === "UU" || c.index + c.worktree === "AA";
+          item.contextValue = both ? "conflict.merge" : "conflict";
+          item.command = { command: "changesWorkbench.conflicts.merge", title: "Merge…", arguments: [node] };
+        }
         return item;
       }
     }
@@ -298,6 +326,7 @@ export class ChangesView implements vscode.TreeDataProvider<Node>, vscode.FileDe
   }
   private async open(node: Node) {
     if (node.kind !== "file") return;
+    if (node.change.status === "U") return vscode.commands.executeCommand("changesWorkbench.conflicts.merge", node);
     const all = this.files(this.groups(node.repo).filter((g) => g.kind === "group" && g.group === "changes"));
     const list = all.some((f) => f.change === node.change) ? all : [node];
     const entries = list.map((f) => changeEntry(f.repo, f.change));

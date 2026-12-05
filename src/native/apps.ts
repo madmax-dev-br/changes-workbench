@@ -21,6 +21,7 @@ import {
   findModules,
   installWithVariant,
   loadRuns,
+  parseBuildOnly,
   parseVariantIds,
   parseVariants,
   withVariant,
@@ -82,6 +83,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private subs: vscode.Disposable[] = [];
   private runStatus = vscode.window.createStatusBarItem("changesWorkbench.run", vscode.StatusBarAlignment.Left, 100);
   private debugStatus = vscode.window.createStatusBarItem("changesWorkbench.debug", vscode.StatusBarAlignment.Left, 99);
+  private variantStatus = vscode.window.createStatusBarItem("changesWorkbench.variant", vscode.StatusBarAlignment.Left, 99.5);
   private log = vscode.window.createOutputChannel("Changes Workbench", { log: true });
 
   constructor(
@@ -91,6 +93,8 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   ) {
     this.runStatus.name = "Run configuration";
     this.debugStatus.name = "Debug configuration";
+    this.variantStatus.name = "Build variant";
+    this.variantStatus.command = "changesWorkbench.selectVariant";
     this.debugStatus.text = "$(debug-alt)";
     this.debugStatus.command = "changesWorkbench.debug";
     this.view = vscode.window.createTreeView("changesWorkbench.apps", { treeDataProvider: this });
@@ -107,6 +111,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       this.view,
       this.emitter,
       this.runStatus,
+      this.variantStatus,
       this.debugStatus,
       this.log,
       watcher,
@@ -219,7 +224,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (repo) this.repos.choose(repo);
     this.updateStatus();
     this.emitter.fire(undefined);
-    if (n.run.android?.variants && !this.cachedVariants(n.run)) void this.loadVariants(n.run).catch(() => {});
+    if (n.run.android?.flavors && !this.cachedVariants(n.run)) void this.loadVariants(n.run).catch(() => {});
   }
   private updateStatus() {
     void this.selection().then((sel) => {
@@ -230,6 +235,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         "changesWorkbench.hasAndroid",
         [...this.configs.values()].some((runs) => runs.some((r) => r.android)),
       );
+      if (!total || !sel) this.variantStatus.hide();
       if (!total) {
         this.runStatus.hide();
         this.debugStatus.hide();
@@ -243,21 +249,28 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       } else {
         const running = this.executions.has(`${sel.root}\0${sel.run.name}`);
         const variant = this.variant(sel.root, sel.run);
-        this.runStatus.text = `$(${running ? "debug-restart" : "play"}) ${sel.run.name}${variant ? ` · ${variant}` : ""}`;
+        this.runStatus.text = `$(${running ? "debug-restart" : "play"}) ${sel.run.name}`;
+        // Android Studio's Build Variants, one click away.
+        if (sel.run.android) {
+          const shown = variant ?? "debug";
+          this.variantStatus.text = `$(versions) ${shown}`;
+          this.variantStatus.tooltip = `Build variant of ${path.basename(sel.run.android.module)}: ${shown}. Run, Debug and Build use it. Click to change.`;
+          this.variantStatus.show();
+        } else this.variantStatus.hide();
         this.runStatus.command = "changesWorkbench.run";
         const md = new vscode.MarkdownString(undefined, true);
         md.isTrusted = { enabledCommands: ["changesWorkbench.selectRun", "changesWorkbench.build", "changesWorkbench.selectVariant"] };
         md.appendMarkdown(`**${running ? "Rerun" : "Run"} ${sel.run.name}**\n\n`);
         md.appendMarkdown(`[$(list-selection) Change](command:changesWorkbench.selectRun)`);
         if (sel.run.build) md.appendMarkdown(` · [$(tools) Build](command:changesWorkbench.build)`);
-        if (sel.run.android?.variants) md.appendMarkdown(` · [$(versions) Variant](command:changesWorkbench.selectVariant)`);
+        if (sel.run.android) md.appendMarkdown(` · [$(versions) Build Variant](command:changesWorkbench.selectVariant)`);
         this.runStatus.tooltip = md;
         this.debugStatus.tooltip = sel.run.debug ? `Debug ${sel.run.name}` : "Attach debugger to a running app or JVM";
         this.debugStatus.command = sel.run.debug ? "changesWorkbench.debug" : "changesWorkbench.attachDebugger";
         this.debugStatus.show();
       }
       this.runStatus.show();
-      void vscode.commands.executeCommand("setContext", "changesWorkbench.androidRun", Boolean(sel?.run.android?.variants));
+      void vscode.commands.executeCommand("setContext", "changesWorkbench.androidRun", Boolean(sel?.run.android));
     });
   }
 
@@ -339,7 +352,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         const runnable = Boolean(r.command || r.compound?.length);
         const item = new vscode.TreeItem(r.name, vscode.TreeItemCollapsibleState.Collapsed);
         item.id = `app:${key}`;
-        const variant = this.variant(node.root, r);
+        const variant = this.variant(node.root, r) ?? (r.android ? "debug" : undefined);
         item.description = [variant, TYPE_LABEL[r.type] ?? r.type.replace(/ConfigurationType$|RunConfiguration$/, ""), running && "running"]
           .filter(Boolean)
           .join(" · ");
@@ -359,7 +372,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
           r.debug && "debuggable",
           r.build && "buildable",
           running && "running",
-          r.android?.variants && "variants",
+          r.android && "variants",
         ]
           .filter(Boolean)
           .join(".");
@@ -368,14 +381,21 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     }
   }
 
-  // ── Variants (Android product flavors) ────────────────────────────────────────────────
+  // ── Build variants (Android Studio's Build Variants: one per app module) ─────────────────
   private cachedVariants(run: RunConfiguration) {
     return run.android?.variants ? this.context.workspaceState.get<string[]>(`variants:${run.android.module}`) : undefined;
   }
+  private variantKey(root: string, run: RunConfiguration) {
+    return `variant:${root}\0${run.android!.module}`;
+  }
+  /** The module's chosen variant; without flavors and nothing read yet, undefined means debug. */
   private variant(root: string, run: RunConfiguration) {
+    if (!run.android) return undefined;
     const variants = this.cachedVariants(run);
-    if (!variants) return undefined;
-    const saved = this.context.workspaceState.get<string>(`variant:${root}\0${run.name}`);
+    if (!variants?.length) return undefined;
+    // Older versions kept the variant per configuration.
+    const saved =
+      this.context.workspaceState.get<string>(this.variantKey(root, run)) ?? this.context.workspaceState.get<string>(`variant:${root}\0${run.name}`);
     return saved && variants.includes(saved) ? saved : defaultVariant(variants);
   }
   private loadVariants(run: RunConfiguration, fresh = false): Promise<string[]> {
@@ -392,7 +412,9 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
           timeout: 15 * 60_000,
         })).toString();
         const found = parseVariants(out);
+        if (!found.length) throw new Error(`No build variants in the output of: ${command}`);
         await this.context.workspaceState.update(`variantIds:${module}`, parseVariantIds(out));
+        await this.context.workspaceState.update(`variantBuildOnly:${module}`, parseBuildOnly(out));
         await this.context.workspaceState.update(`variants:${module}`, found);
         return found;
       })
@@ -415,24 +437,33 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private async pickVariant(n?: Node): Promise<void> {
     const sel = n?.kind === "app" ? { root: n.root, run: n.run } : await this.selection();
     if (!sel?.run.android?.variants) {
-      void vscode.window.showInformationMessage(
-        sel?.run.android ? `'${sel.run.name}' has no product flavors: it installs the debug build.` : "Select an Android app first.",
-      );
+      void vscode.window.showInformationMessage("Select an Android app first.");
       return;
     }
+    const { module } = sel.run.android;
     const reload = "$(refresh) Reload build variants";
-    const current = this.variant(sel.root, sel.run);
+    const current = this.variant(sel.root, sel.run) ?? "debug";
     const variants = await this.loadVariants(sel.run);
-    const picked = await vscode.window.showQuickPick(
-      [...variants.map((label) => ({ label, description: label === current ? "selected" : undefined })), { label: reload }],
-      { title: `Build variant of '${sel.run.name}'` },
-    );
+    const ids = this.context.workspaceState.get<Record<string, string> | string[]>(`variantIds:${module}`);
+    const buildOnly = new Set(this.context.workspaceState.get<string[]>(`variantBuildOnly:${module}`) ?? []);
+    const shared = (this.configs.get(sel.root) ?? []).filter((r) => r.android?.module === module).length;
+    type Item = vscode.QuickPickItem & { variant?: string };
+    const items: Item[] = variants.map((v) => ({
+      label: `${v === current ? "$(check)" : "$(blank)"} ${v}`,
+      variant: v,
+      description: [ids && !Array.isArray(ids) ? ids[v] : undefined, buildOnly.has(v) && "build only: no signing config"].filter(Boolean).join(" · "),
+    }));
+    const picked = await vscode.window.showQuickPick<Item>([...items, { label: "", kind: vscode.QuickPickItemKind.Separator }, { label: reload }], {
+      title: `Build Variant · ${path.basename(module)}${shared > 1 ? ` (${shared} configurations)` : ""}`,
+      placeHolder: "Run, Debug and Build use this variant",
+      matchOnDescription: true,
+    });
     if (!picked) return;
-    if (picked.label === reload) {
+    if (!picked.variant) {
       await this.loadVariants(sel.run, true);
       return this.pickVariant(n);
     }
-    await this.context.workspaceState.update(`variant:${sel.root}\0${sel.run.name}`, picked.label);
+    await this.context.workspaceState.update(this.variantKey(sel.root, sel.run), picked.variant);
     this.emitter.fire(undefined);
     this.updateStatus();
   }
@@ -562,7 +593,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     });
   }
   /** Run, Debug or Build the node's configuration, or the selected one. */
-  private async start(mode: Mode, n?: Node, seen = new Set<string>()) {
+  private async start(mode: Mode, n?: Node, seen = new Set<string>()): Promise<void> {
     let sel = n?.kind === "app" ? { root: n.root, run: n.run } : await this.selection();
     if (!sel) return this.pick();
     // Always run what is on disk now.
@@ -581,8 +612,18 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       }
       return;
     }
-    if (run.android?.variants && !this.cachedVariants(run)) await this.loadVariants(run).catch(() => {});
+    if (run.android?.flavors && !this.cachedVariants(run)) await this.loadVariants(run).catch(() => {});
     const variant = this.variant(root, run);
+    if (run.android && variant && mode !== "build" && this.context.workspaceState.get<string[]>(`variantBuildOnly:${run.android.module}`)?.includes(variant)) {
+      const choice = await vscode.window.showWarningMessage(
+        `The ${variant} variant has no signing config, so it can be built but not installed.`,
+        "Build It",
+        "Change Variant",
+      );
+      if (choice === "Build It") return this.start("build", n, seen);
+      if (choice === "Change Variant") await this.pickVariant({ kind: "app", root, run });
+      return;
+    }
     const all = this.configs.get(root) ?? [];
     const env: Record<string, string> = {};
     let device;

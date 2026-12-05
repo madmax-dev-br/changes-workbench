@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0
+
+- **Update Project** (`⌘T`): fetch, then merge or rebase onto the tracked branch in every repository, with local changes stashed and put back; **View Changes** shows what came in. **Push…** (`⇧⌘K`) lists the outgoing commits first. **Fetch** and **Merge…** (any local or remote branch) in the Changes title bar.
+- **Merge Conflicts** in Changes while a merge, rebase or cherry-pick waits: click a file for the merge window (VS Code's three-way merge editor, sides named after the branches), **Accept Yours** / **Accept Theirs**, **Mark as Resolved**, then **Conclude Merge** / **Continue Rebase**, or **Abort**.
+- **Resolve Simple Conflicts**, Android Studio's magic wand: merges changes to different words of the same lines, joins imports added on both sides, and settles whitespace-only differences. In the merge window it fills in what it can; on the group it resolves and stages every file whose conflicts are all simple.
+- Build variants for every Android app module, as in Android Studio: the variant shows in the status bar beside ▶ and in the app's row, and **Select Build Variant…** lists them all (with application IDs) for modules without product flavors too, such as `debug`, `release` and `staging`. Run, Debug and Build use it; `debug` without flavors keeps the fast `installDebug`. The choice is kept per module, so all configurations of a module share it.
+- Variants with no signing config are marked build only; running one offers to build it or change variant instead of failing in Gradle.
+
 ## 2.0.0
 
 Rewritten on native VS Code UI, with no webview and no bundled editor: the package is about 550 KB (Kotlin and Java parsers included) instead of 4 MB, and nothing reloads when a view comes back.

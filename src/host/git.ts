@@ -92,8 +92,25 @@ export function parseSubmodulePaths(data: Buffer | string) {
     })
     .filter(Boolean);
 }
+/** A merge, rebase, cherry-pick or revert that stopped, usually on conflicts. */
+export type Operation = "merge" | "rebase" | "cherry-pick" | "revert";
 export class GitService {
   private children = new Map<string, GitService>();
+  private gitDirectory?: Promise<string>;
+  /** The repository's own Git directory (a worktree's or a submodule's included). */
+  gitDir() {
+    this.gitDirectory ??= this.git(["rev-parse", "--absolute-git-dir"]).then((b) => b.toString().trim());
+    return this.gitDirectory;
+  }
+  async operation(): Promise<Operation | undefined> {
+    const dir = await this.gitDir().catch(() => "");
+    if (!dir) return;
+    const has = (name: string) => fs.stat(path.join(dir, name)).then(() => true, () => false);
+    if ((await has("rebase-merge")) || (await has("rebase-apply"))) return "rebase";
+    if (await has("MERGE_HEAD")) return "merge";
+    if (await has("CHERRY_PICK_HEAD")) return "cherry-pick";
+    if (await has("REVERT_HEAD")) return "revert";
+  }
   private submoduleList?: { at: number; paths: Promise<string[]> };
   constructor(
     public root: string,

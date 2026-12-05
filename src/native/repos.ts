@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { GitService, inside, type Buffers } from "../host/git";
+import { GitService, inside, type Buffers, type Operation } from "../host/git";
 import { run } from "../host/process";
 import type { Change } from "../shared";
 import { debounce, posix } from "./util";
@@ -14,6 +14,8 @@ export interface RepoSnapshot {
   changes: Change[];
   /** Initialized submodules, nested ones included, relative to the root. */
   submodules: string[];
+  /** A merge or rebase waiting for conflicts to be resolved, or to be concluded. */
+  operation?: Operation;
 }
 
 /** Folders whose churn (build output, IDE files) never changes what Git reports. */
@@ -29,7 +31,7 @@ const NOISE = new Set([
   ".externalNativeBuild",
   "dist",
 ]);
-const GIT_FILES = new Set(["HEAD", "index", "packed-refs", "MERGE_HEAD", "ORIG_HEAD"]);
+const GIT_FILES = new Set(["HEAD", "index", "packed-refs", "MERGE_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]);
 
 /** One repository: its Git service and the last status read, refreshed only when someone looks. */
 export class Repo implements vscode.Disposable {
@@ -69,7 +71,7 @@ export class Repo implements vscode.Disposable {
       if (parts[0] === ".git") {
         const name = parts.at(-1)!;
         if (parts[1] === "objects" || parts.includes("logs")) return;
-        if (GIT_FILES.has(name) || parts.includes("refs")) touched();
+        if (GIT_FILES.has(name) || parts.includes("refs") || parts[1] === "rebase-merge" || parts[1] === "rebase-apply") touched();
         return;
       }
       if (parts.some((p) => NOISE.has(p))) return;
@@ -100,11 +102,12 @@ export class Repo implements vscode.Disposable {
     this.stale = false;
     this.loading = (async () => {
       try {
-        const [branch, head, changes, subs] = await Promise.all([
+        const [branch, head, changes, subs, operation] = await Promise.all([
           this.git.branch(),
           this.git.head(),
           this.git.changes("all"),
           this.git.allSubmodules().catch(() => []),
+          this.git.operation().catch(() => undefined),
         ]);
         const previous = this.snapshot;
         const snapshot: RepoSnapshot = {
@@ -114,12 +117,14 @@ export class Repo implements vscode.Disposable {
           head,
           changes,
           submodules: subs.map((s) => s.path),
+          ...(operation && { operation }),
         };
         this.snapshot = snapshot;
         const headMoved =
           !previous ||
           previous.head !== head ||
-          previous.branch !== branch;
+          previous.branch !== branch ||
+          previous.operation !== operation;
         void this.memento.update(`repo:${this.root}`, snapshot);
         this.emitter.fire({ head: headMoved });
         return snapshot;

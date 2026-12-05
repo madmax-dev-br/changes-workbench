@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { gitUri } from "../src/native/content";
 
 const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
@@ -22,6 +23,7 @@ export async function run() {
   const results: string[] = [];
   const check = async (name: string, fn: () => Promise<void>) => {
     const t = Date.now();
+    console.log(`… ${name}`);
     await fn();
     results.push(`✔ ${name} (${Date.now() - t} ms)`);
   };
@@ -203,6 +205,83 @@ export async function run() {
     assert.equal(call.pkg, "com.shop.app");
     await network.message({ type: "curl", id: call.id });
     assert.equal(await vscode.env.clipboard.readText(), "curl 'https://api.shop.dev/items'");
+  });
+
+  await check("a merge stops on conflicts: the wand, the merge window, Mark as Resolved, Conclude", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_EDITOR: "true" } });
+    const write = (name: string, text: string) => fs.writeFile(path.join(root, "merge", name), text);
+    git("config", "user.name", "Ana Souza");
+    git("config", "user.email", "ana@example.test");
+    await fs.mkdir(path.join(root, "merge"), { recursive: true });
+    await write("Simple.kt", "import a.A\n\nfun f() = call(a, b)\n");
+    await write("Hard.kt", "fun g() = keep(a, b)\n// stays\nval x = 1\n");
+    git("add", "merge");
+    git("commit", "-m", "merge base");
+    git("checkout", "-b", "side");
+    await write("Simple.kt", "import a.A\nimport b.B\n\nfun f() = call(a, y)\n");
+    await write("Hard.kt", "fun g() = keep(a, y)\n// stays\nval x = 3\n");
+    git("commit", "-m", "side", "--", "merge");
+    git("checkout", "main");
+    await write("Simple.kt", "import a.A\nimport c.C\n\nfun f() = call(x, b)\n");
+    await write("Hard.kt", "fun g() = keep(x, b)\n// stays\nval x = 2\n");
+    git("commit", "-m", "main", "--", "merge");
+    assert.throws(() => git("merge", "--no-edit", "side"));
+    const [repo] = await api.repos.all();
+    const snap = await repo.read(true);
+    assert.equal(snap.operation, "merge");
+    // Conflicts come first in Changes.
+    const top = await api.changes.getChildren();
+    const first = api.changes.getTreeItem(top[0]);
+    assert.equal(first.label, "Merge Conflicts");
+    assert.equal(first.contextValue, "conflicts.merge.open");
+    // The wand resolves the file whose conflicts are all simple and stages it.
+    void vscode.commands.executeCommand("changesWorkbench.conflicts.resolveSimple", { repo });
+    await until(async () => !(await repo.read(true)).changes.some((c: any) => c.path === "merge/Simple.kt" && c.status === "U"));
+    assert.equal(await fs.readFile(path.join(root, "merge/Simple.kt"), "utf8"), "import a.A\nimport b.B\nimport c.C\n\nfun f() = call(x, y)\n");
+    // The merge window for the other one, with the wand in its title bar.
+    const change = (await repo.read(true)).changes.find((c: any) => c.path === "merge/Hard.kt");
+    assert.equal(change.status, "U");
+    await vscode.commands.executeCommand("changesWorkbench.conflicts.merge", { repo, change });
+    const tab = await until(() => {
+      const t = vscode.window.tabGroups.activeTabGroup.activeTab;
+      return (t?.input as any)?.result ? t : undefined;
+    });
+    assert.equal(((tab!.input as any).result as vscode.Uri).fsPath, path.join(root, "merge/Hard.kt"));
+    void vscode.commands.executeCommand("changesWorkbench.conflicts.resolveSimple");
+    const doc = await vscode.workspace.openTextDocument(path.join(root, "merge/Hard.kt"));
+    await until(() => doc.getText().includes("keep(x, y)")).catch((e) => {
+      console.log("  result was:\n" + doc.getText());
+      throw e;
+    });
+    assert.doesNotMatch(doc.getText(), /val x = [23]\n[\s\S]*val x = /);
+    void vscode.commands.executeCommand("changesWorkbench.conflicts.markResolved");
+    await until(async () => !(await repo.read(true)).changes.some((c: any) => c.status === "U"));
+    const done = await api.changes.getChildren();
+    assert.equal(api.changes.getTreeItem(done[0]).contextValue, "conflicts.merge.done");
+    void vscode.commands.executeCommand("changesWorkbench.git.conclude", { repo });
+    await until(async () => !(await repo.read(true)).operation);
+    assert.match(git("log", "-1", "--format=%s"), /Merge branch 'side'/);
+  });
+
+  await check("Update Project fetches and merges the tracked branch", async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const remote = path.join(root, "..", "remote.git");
+    const other = path.join(root, "..", "other");
+    git(root, "clone", "--quiet", "--bare", "--no-recurse-submodules", root, remote);
+    git(root, "remote", "add", "origin", remote);
+    git(root, "fetch", "--quiet", "origin");
+    git(root, "branch", "--set-upstream-to=origin/main");
+    git(path.dirname(root), "clone", "--quiet", remote, other);
+    await fs.writeFile(path.join(other, "Incoming.kt"), "object Incoming\n");
+    git(other, "add", ".");
+    git(other, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-m", "incoming");
+    git(other, "push", "--quiet");
+    const [repo] = await api.repos.all();
+    const before = (await repo.read(true)).head;
+    void vscode.commands.executeCommand("changesWorkbench.git.update");
+    await until(async () => (await repo.read(true)).head !== before && (await fs.stat(path.join(root, "Incoming.kt")).catch(() => undefined)), 60000);
+    // Local changes were stashed and put back.
+    assert.ok((await repo.read(true)).changes.some((c: any) => c.path === "src/App.kt"));
   });
 
   await fs.writeFile(path.join(root, "..", "desktop-results.txt"), results.join("\n") + "\n");

@@ -11,6 +11,7 @@ import { ExplorerDecorations } from "./native/explorer";
 import { Navigator } from "./native/nav";
 import { Navigation } from "./native/navigation";
 import { Repos } from "./native/repos";
+import { Vcs } from "./native/vcs";
 
 /**
  * Everything is native VS Code UI (trees, diff editor, decorations, debug): nothing to load in a
@@ -36,6 +37,7 @@ export function activate(context: vscode.ExtensionContext) {
     network: new Network(logcat, devices, () => apps.applicationIds()),
     navigation: new Navigation(context),
     explorer: new ExplorerDecorations(repos),
+    vcs: new Vcs(repos),
   };
   context.subscriptions.push(
     repos,

@@ -2,7 +2,7 @@
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
   "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -426,6 +426,70 @@
         "title": "Open Network (HTTP calls)",
         "category": "Changes",
         "icon": "$(globe)"
+      },
+      {
+        "command": "changesWorkbench.git.update",
+        "title": "Update Project…",
+        "category": "Changes",
+        "icon": "$(repo-pull)"
+      },
+      {
+        "command": "changesWorkbench.git.push",
+        "title": "Push…",
+        "category": "Changes",
+        "icon": "$(repo-push)"
+      },
+      {
+        "command": "changesWorkbench.git.fetch",
+        "title": "Fetch",
+        "category": "Changes",
+        "icon": "$(repo-fetch)"
+      },
+      {
+        "command": "changesWorkbench.git.merge",
+        "title": "Merge…",
+        "category": "Changes",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "changesWorkbench.git.abort",
+        "title": "Abort Merge or Rebase",
+        "category": "Changes",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "changesWorkbench.git.conclude",
+        "title": "Conclude Merge or Continue Rebase",
+        "category": "Changes",
+        "icon": "$(check)"
+      },
+      {
+        "command": "changesWorkbench.conflicts.merge",
+        "title": "Merge…",
+        "category": "Changes",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "changesWorkbench.conflicts.acceptYours",
+        "title": "Accept Yours",
+        "category": "Changes"
+      },
+      {
+        "command": "changesWorkbench.conflicts.acceptTheirs",
+        "title": "Accept Theirs",
+        "category": "Changes"
+      },
+      {
+        "command": "changesWorkbench.conflicts.resolveSimple",
+        "title": "Resolve Simple Conflicts",
+        "category": "Changes",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "changesWorkbench.conflicts.markResolved",
+        "title": "Mark as Resolved",
+        "category": "Changes",
+        "icon": "$(check)"
       }
     ],
     "menus": {
@@ -433,22 +497,22 @@
         {
           "command": "changesWorkbench.changes.showAll",
           "when": "view == changesWorkbench.changes",
-          "group": "navigation@1"
+          "group": "navigation@3"
         },
         {
           "command": "changesWorkbench.changes.flat",
           "when": "view == changesWorkbench.changes && !changesWorkbench.changesFlat",
-          "group": "navigation@2"
+          "group": "navigation@4"
         },
         {
           "command": "changesWorkbench.changes.tree",
           "when": "view == changesWorkbench.changes && changesWorkbench.changesFlat",
-          "group": "navigation@2"
+          "group": "navigation@4"
         },
         {
           "command": "changesWorkbench.changes.refresh",
           "when": "view == changesWorkbench.changes",
-          "group": "navigation@3"
+          "group": "navigation@5"
         },
         {
           "command": "changesWorkbench.commits.filter",
@@ -509,6 +573,36 @@
           "command": "changesWorkbench.devices.refresh",
           "when": "view == changesWorkbench.devices",
           "group": "navigation@2"
+        },
+        {
+          "command": "changesWorkbench.git.update",
+          "when": "view == changesWorkbench.changes",
+          "group": "navigation@1"
+        },
+        {
+          "command": "changesWorkbench.git.push",
+          "when": "view == changesWorkbench.changes",
+          "group": "navigation@2"
+        },
+        {
+          "command": "changesWorkbench.git.fetch",
+          "when": "view == changesWorkbench.changes",
+          "group": "1_git@1"
+        },
+        {
+          "command": "changesWorkbench.git.merge",
+          "when": "view == changesWorkbench.changes",
+          "group": "1_git@2"
+        },
+        {
+          "command": "changesWorkbench.git.conclude",
+          "when": "view == changesWorkbench.changes && changesWorkbench.gitOperation",
+          "group": "1_git@3"
+        },
+        {
+          "command": "changesWorkbench.git.abort",
+          "when": "view == changesWorkbench.changes && changesWorkbench.gitOperation",
+          "group": "1_git@4"
         }
       ],
       "view/item/context": [
@@ -671,6 +765,66 @@
           "command": "changesWorkbench.devices.network",
           "when": "view == changesWorkbench.devices && viewItem == device",
           "group": "0@2"
+        },
+        {
+          "command": "changesWorkbench.conflicts.resolveSimple",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflicts\\..*\\.open$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.git.conclude",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflicts\\.(merge|rebase|cherry-pick|revert)\\.done$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "changesWorkbench.git.abort",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflicts\\.(merge|rebase|cherry-pick|revert)\\./",
+          "group": "inline@3"
+        },
+        {
+          "command": "changesWorkbench.conflicts.resolveSimple",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflicts\\..*\\.open$/",
+          "group": "1_resolve@1"
+        },
+        {
+          "command": "changesWorkbench.git.conclude",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflicts\\.(merge|rebase|cherry-pick|revert)\\.done$/",
+          "group": "1_resolve@2"
+        },
+        {
+          "command": "changesWorkbench.git.abort",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflicts\\.(merge|rebase|cherry-pick|revert)\\./",
+          "group": "1_resolve@3"
+        },
+        {
+          "command": "changesWorkbench.conflicts.merge",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflict/",
+          "group": "inline@1"
+        },
+        {
+          "command": "changesWorkbench.conflicts.merge",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflict/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "changesWorkbench.conflicts.acceptYours",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflict/",
+          "group": "2_resolve@1"
+        },
+        {
+          "command": "changesWorkbench.conflicts.acceptTheirs",
+          "when": "view == changesWorkbench.changes && viewItem =~ /^conflict/",
+          "group": "2_resolve@2"
+        },
+        {
+          "command": "changesWorkbench.conflicts.resolveSimple",
+          "when": "view == changesWorkbench.changes && viewItem == conflict.merge",
+          "group": "2_resolve@3"
+        },
+        {
+          "command": "changesWorkbench.git.merge",
+          "when": "view == changesWorkbench.changes && viewItem == repo",
+          "group": "2_git@1"
         }
       ],
       "editor/title/context": [
@@ -716,6 +870,16 @@
           "command": "changesWorkbench.nextFile",
           "when": "changesWorkbench.inList && isInDiffEditor",
           "group": "navigation@-1"
+        },
+        {
+          "command": "changesWorkbench.conflicts.resolveSimple",
+          "when": "isMergeEditor || activeEditor == workbench.editor.mergeEditor",
+          "group": "navigation@1"
+        },
+        {
+          "command": "changesWorkbench.conflicts.markResolved",
+          "when": "isMergeEditor || activeEditor == workbench.editor.mergeEditor",
+          "group": "navigation@2"
         }
       ],
       "commandPalette": [
@@ -810,6 +974,18 @@
         {
           "command": "changesWorkbench.devices.network",
           "when": "changesWorkbench.hasAndroid"
+        },
+        {
+          "command": "changesWorkbench.git.abort",
+          "when": "changesWorkbench.gitOperation"
+        },
+        {
+          "command": "changesWorkbench.git.conclude",
+          "when": "changesWorkbench.gitOperation"
+        },
+        {
+          "command": "changesWorkbench.conflicts.markResolved",
+          "when": "isMergeEditor || activeEditor == workbench.editor.mergeEditor"
         }
       ]
     },
@@ -1159,6 +1335,18 @@
         "command": "changesWorkbench.searchEverywhere.nextTab",
         "key": "tab",
         "when": "changesWorkbench.searchEverywhere && inQuickOpen"
+      },
+      {
+        "command": "changesWorkbench.git.update",
+        "key": "ctrl+t",
+        "mac": "cmd+t",
+        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.git.push",
+        "key": "ctrl+shift+k",
+        "mac": "cmd+shift+k",
+        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
       }
     ],
     "configuration": {
@@ -1204,6 +1392,19 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Download the sources of libraries (Google Maven, Maven Central) the first time ⌘-click or hover needs one, as Android Studio does. Kept in the extension storage; nothing is uploaded."
+        },
+        "changesWorkbench.git.updateMethod": {
+          "type": "string",
+          "enum": [
+            "merge",
+            "rebase"
+          ],
+          "enumDescriptions": [
+            "Merge the tracked branch into yours (IntelliJ's default).",
+            "Rebase your commits onto the tracked branch."
+          ],
+          "default": "merge",
+          "description": "How Update Project brings in the tracked branch's commits. Local changes are stashed and restored either way."
         }
       }
     },
@@ -1325,7 +1526,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
-    "test": "tsx --test test/git.test.ts test/runs.test.ts test/debug.test.ts test/search.test.ts test/native.test.ts test/navigation.test.ts test/libraries.test.ts",
+    "test": "tsx --test test/git.test.ts test/runs.test.ts test/debug.test.ts test/search.test.ts test/native.test.ts test/navigation.test.ts test/libraries.test.ts test/merge.test.ts",
     "package": "vsce package --no-dependencies --out changes-workbench.vsix",
     "vscode:prepublish": "npm run check && npm run build",
     "format": "prettier --write src test scripts package.json tsconfig.json",

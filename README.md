@@ -11,6 +11,14 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 - Changed and unversioned files are colored with Android Studio's colors (blue modified, green added, brown-red unversioned, red conflicts, gray deleted; Darcula shades on dark themes, IntelliJ Light shades on light ones; override `changesWorkbench.status.*` in `workbench.colorCustomizations`) in the Explorer and editor tabs, and so are the folders that contain them, submodules included (`changesWorkbench.explorerColors`). With VS Code's Git extension on, it keeps its letters and the workbench adds only the colors.
 - **Show All Changes in One Diff** opens every change, or a folder's, in one scrolling multi-file diff. Toggle tree or list from the view's title bar.
 
+## Update, Merge and conflicts
+
+- **Update Project** (`⌘T` / `Ctrl+T`, or the ⬇ arrow in Changes' title bar) fetches, then merges the tracked branch into every repository, or rebases onto it (`changesWorkbench.git.updateMethod`). Local changes are stashed and put back, submodules moved by the update are checked out, and **View Changes** opens what came in as one multi-file diff.
+- **Push…** (`⇧⌘K` / `Ctrl+Shift+K`) lists the outgoing commits before pushing, and sets the upstream of a new branch. **Fetch** and **Merge…** (a local or remote branch into the current one) are in the title bar's `…` menu.
+- When a merge, update, rebase or cherry-pick stops, **Merge Conflicts** comes first in Changes. Click a file for the **merge window**: VS Code's three-way merge editor with yours on the left, theirs on the right (named after the branches, or the upstream and your commit in a rebase) and the result below. **Accept Yours** and **Accept Theirs** take one side for the whole file; files deleted on one side ask which side to keep.
+- **Resolve Simple Conflicts** (the wand ✨), as in Android Studio: changes to different words of the same lines are merged, imports added on both sides are joined, and sides that differ only in whitespace take yours. In the merge window's title bar it fills in the conflicts it can and leaves the rest to you; on the Merge Conflicts group it resolves and stages every file whose conflicts are all simple.
+- **Mark as Resolved** (✓ in the merge window) saves and stages the file and moves to the next one. When none is left, **Conclude Merge** (or **Continue Rebase**) commits, and **Abort** goes back to before it started.
+
 ## Commits
 
 - The log of the current branch, 150 commits at a time (**Load more commits…**), with branch and tag labels, author and date. Hover a commit for its full message; expand it for its files and click one for its diff (`Alt+→` / `Alt+←` move between them).
@@ -30,7 +38,7 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 - **Before launch** steps run in order, as in IntelliJ, and stop at the first failure: Gradle tasks, Maven goals, npm scripts and **Run another configuration** (with its own steps). Steps only IntelliJ can run are listed as skipped in the terminal. Expand a configuration to see every step and the exact command.
 - ▶ Run, 🐞 Debug and 🔨 Build on each item, the selected one in the status bar (`Ctrl+R` / `Shift+F10` run, `Ctrl+D` / `Shift+F9` debug, `⌘F9` / `Ctrl+F9` build, `⌘F2` / `Ctrl+F2` stop). Each runs in its own terminal; running again stops the previous run first.
 - Gradle (`gradlew` when present), Maven (`mvnw`), Shell Script, npm/yarn/pnpm, Python and Compound configurations run with their working directory and environment. **Application**, **Kotlin** and **Spring Boot** configurations run their main class on the module's runtime classpath through Gradle (or `mvn exec:java`).
-- Android apps install and launch the chosen build variant on the chosen device (**Select Build Variant…** for apps with product flavors; apps without flavors install `debug`).
+- Android apps install and launch the chosen build variant on the chosen device. As in Android Studio's Build Variants, each app module has its variant (`debug`, `release`, `staging`, or flavor × build type), shown in the status bar beside ▶; click it, or **Select Build Variant…** on the app, to change what Run, Debug and Build compile. `debug` keeps the fast `installDebug`; variants without a signing config can be built but not installed.
 
 ## Debug
 
@@ -64,7 +72,7 @@ It reads what OkHttp's `HttpLoggingInterceptor` writes to Logcat (Retrofit inclu
 
 ## Shortcuts
 
-IntelliJ shortcuts are on by default (`changesWorkbench.intellijKeymap`): `⌘9` / `Alt+9` Changes, `⌘B` go to definition, `⌘⌥L` format, `⇧F6` rename, `⌥Enter` quick fix, `⌘D` duplicate line, `⌘E` recent files, `Shift Shift` search, and the run and debug keys above.
+IntelliJ shortcuts are on by default (`changesWorkbench.intellijKeymap`): `⌘9` / `Alt+9` Changes, `⌘T` Update Project, `⇧⌘K` Push, `⌘B` go to definition, `⌘⌥L` format, `⇧F6` rename, `⌥Enter` quick fix, `⌘D` duplicate line, `⌘E` recent files, `Shift Shift` search, and the run and debug keys above.
 
 ## Settings
 
@@ -76,6 +84,7 @@ IntelliJ shortcuts are on by default (`changesWorkbench.intellijKeymap`): `⌘9`
 | `changesWorkbench.explorerColors` | `true` | Changed files and their folders colored in the Explorer. |
 | `changesWorkbench.navigation` | `on` | Kotlin/Java navigation: `on`, `auto`, `off`. |
 | `changesWorkbench.navigation.downloadSources` | `true` | Download library sources on first use, as Android Studio does. |
+| `changesWorkbench.git.updateMethod` | `merge` | Update Project merges the tracked branch, or rebases onto it. |
 
 ## Privacy and limits
 

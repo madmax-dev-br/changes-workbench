@@ -29,10 +29,16 @@ export interface RunConfiguration {
   android?: {
     module: string;
     /**
-     * Command that prints the installable variants as `cw-variant <name> <applicationId>` lines;
-     * absent without product flavors, where the run installs `debug`.
+     * Command that prints the build variants as `cw-variant <name> <applicationId> [build-only]`
+     * lines (build-only: it cannot be installed, such as an unsigned release).
      */
     variants?: string;
+    /** The app declares product flavors: a variant must be known before it runs. */
+    flavors?: boolean;
+    /** Runs (and launches) a variant given with `-PcwVariant=…`, through the init script. */
+    variantRun?: string;
+    /** Installs a variant given with `-PcwVariant=…`, without launching it. */
+    variantInstall?: string;
     /** The debug application ID, when the build file states it. */
     applicationId?: string;
   };
@@ -226,7 +232,20 @@ function androidRun(
     quote(ctx.initScript),
     "--no-configuration-cache",
   ];
-  // Without flavors there is a single debug variant: install it and launch it, no init script.
+  const project = quote(`-PcwProject=${module.gradlePath}`);
+  const variantRun = [
+    ...gradle,
+    gradleTask(module, "changesWorkbenchAndroidRun"),
+    project,
+    activity ? quote(`-PcwActivity=${activity}`) : "",
+    launch ? "" : "-PcwLaunch=false",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const variantInstall = [...gradle, gradleTask(module, "changesWorkbenchAndroidRun"), project, "-PcwLaunch=false"].join(" ");
+  const variants = [...gradle, "-q", gradleTask(module, "changesWorkbenchVariants"), project].join(" ");
+  // Without flavors the debug variant needs no init script: install it and launch it. Other build
+  // types (release, staging…) go through the init script, which knows their application IDs.
   if (!module.flavors && module.applicationId) {
     const id = module.applicationId;
     const adb = quote(findAdb([module.buildRoot], ctx.env));
@@ -241,7 +260,7 @@ function androidRun(
       .filter(Boolean)
       .join(" && ");
     run.build = `${gradle[0]} ${gradleTask(module, "assemble")}`;
-    run.android = { module: module.dir, applicationId: id };
+    run.android = { module: module.dir, applicationId: id, variants, variantRun, variantInstall };
     run.debug = {
       kind: "android",
       install: `${gradle[0]} ${gradleTask(module, "installDebug")}`,
@@ -249,51 +268,31 @@ function androidRun(
     };
     return;
   }
-  const project = quote(`-PcwProject=${module.gradlePath}`);
-  run.command = [
-    ...gradle,
-    gradleTask(module, "changesWorkbenchAndroidRun"),
-    project,
-    activity ? quote(`-PcwActivity=${activity}`) : "",
-    launch ? "" : "-PcwLaunch=false",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  run.debug = {
-    kind: "android",
-    install: [
-      ...gradle,
-      gradleTask(module, "changesWorkbenchAndroidRun"),
-      project,
-      "-PcwLaunch=false",
-    ].join(" "),
-    activity: activity || undefined,
-  };
+  run.command = variantRun;
+  run.debug = { kind: "android", install: variantInstall, activity: activity || undefined };
   // `assembleDebug` covers every flavor; a chosen variant narrows it (see `buildCommand`).
   run.build = `${gradle[0]} ${gradleTask(module, "assemble")}`;
   run.android = {
     module: module.dir,
     applicationId: module.applicationId,
-    variants: module.flavors
-      ? [
-          ...gradle,
-          "-q",
-          gradleTask(module, "changesWorkbenchVariants"),
-          project,
-        ].join(" ")
-      : undefined,
+    variants,
+    flavors: true,
+    variantRun,
+    variantInstall,
   };
 }
+/** Without flavors, `debug` runs with the plain Gradle task; any other variant names itself. */
+const plainDebug = (run: RunConfiguration, variant?: string) => !variant || (!run.android?.flavors && variant === "debug");
 /** The command that runs an Android configuration with a build variant such as `freeDebug`. */
 export const withVariant = (run: RunConfiguration, variant?: string) =>
-  run.android && variant
-    ? `${run.command} ${quote(`-PcwVariant=${variant}`)}`
+  run.android && !plainDebug(run, variant)
+    ? `${run.android.variantRun ?? run.command} ${quote(`-PcwVariant=${variant}`)}`
     : run.command;
 /** The install command Debug runs for an Android configuration, with its variant. */
 export const installWithVariant = (run: RunConfiguration, variant?: string) =>
   run.debug?.kind === "android"
-    ? run.android?.variants && variant
-      ? `${run.debug.install} ${quote(`-PcwVariant=${variant}`)}`
+    ? run.android && !plainDebug(run, variant)
+      ? `${run.android.variantInstall ?? run.debug.install} ${quote(`-PcwVariant=${variant}`)}`
       : run.debug.install
     : undefined;
 /** The command that builds a configuration, for Android with its variant (`assembleFreeDebug`). */
@@ -302,8 +301,11 @@ export const buildCommand = (run: RunConfiguration, variant?: string) =>
     ? `${run.build}${variant ? variant[0].toUpperCase() + variant.slice(1) : "Debug"}`
     : run.build;
 const variantLines = (output: string) => [
-  ...output.matchAll(/^cw-variant (\S+)(?:[ \t]+(\S+))?[ \t]*$/gm),
+  ...output.matchAll(/^cw-variant (\S+)(?:[ \t]+(\S+))?(?:[ \t]+(build-only))?[ \t]*$/gm),
 ];
+/** Variants that can be built but not installed (no signing config). */
+export const parseBuildOnly = (output: string) =>
+  variantLines(output).flatMap((m) => (m[3] ? [m[1]] : []));
 /** Variant names from the output of `android.variants`. */
 export const parseVariants = (output: string) =>
   variantLines(output).map((m) => m[1]);
@@ -804,14 +806,19 @@ allprojects { project ->
       names.contains('debug') ? 'debug' : names.size() == 1 ? names[0] : null
     }
     project.tasks.register('changesWorkbenchVariants') {
-      doLast { installable().each { logger.quiet("cw-variant \$it \${ids[it].get()}") } }
+      doLast {
+        def can = installable()
+        ids.keySet().sort().each { logger.quiet("cw-variant \$it \${ids[it].get()}\${can.contains(it) ? '' : ' build-only'}") }
+      }
     }
     project.tasks.register('changesWorkbenchAndroidRun') {
       dependsOn { def name = chosen(); name && project.tasks.names.contains(install(name)) ? install(name) : [] }
       doLast {
         def name = chosen()
         if (!name || !project.tasks.names.contains(install(name)))
-          throw new GradleException("Choose a build variant of \${project.path}: \${installable().join(', ')}")
+          throw new GradleException(name && ids.containsKey(name)
+            ? "\$name cannot be installed (it has no signing config). Build it, or choose one of: \${installable().join(', ')}"
+            : "Choose a build variant of \${project.path}: \${installable().join(', ')}")
         if (props.cwLaunch == 'false') return
         def id = ids[name].get()
         def adb = 'adb'

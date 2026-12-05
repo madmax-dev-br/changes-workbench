@@ -7,6 +7,8 @@ import {
   buildCommand,
   defaultVariant,
   loadRuns,
+  parseBuildOnly,
+  parseVariantIds,
   parseVariants,
   resolveRun,
   resolveRuns,
@@ -315,7 +317,18 @@ test("detects Android app modules in separate Gradle builds below the repository
     byName.app.command!,
     /^\.\/gradlew :app:installDebug && \S*adb shell monkey --pct-syskeys 0 -p dev\.mobile\.app\.debug -c android\.intent\.category\.LAUNCHER 1$/,
   );
-  assert.equal(byName.app.android!.variants, undefined);
+  // Build variants are still offered: debug stays fast, release goes through the init script.
+  assert.equal(
+    byName.app.android!.variants,
+    "./gradlew --init-script /store/run.gradle --no-configuration-cache -q :app:changesWorkbenchVariants -PcwProject=:app",
+  );
+  assert.equal(withVariant(byName.app, "debug"), byName.app.command);
+  assert.equal(withVariant(byName.app, undefined), byName.app.command);
+  assert.equal(
+    withVariant(byName.app, "release"),
+    "./gradlew --init-script /store/run.gradle --no-configuration-cache :app:changesWorkbenchAndroidRun -PcwProject=:app -PcwVariant=release",
+  );
+  assert.equal(buildCommand(byName.app, "release"), "./gradlew :app:assembleRelease");
   assert.equal(byName.app.android!.applicationId, "dev.mobile.app.debug");
   assert.equal(buildCommand(byName.app), "./gradlew :app:assembleDebug");
   // With flavors the variant is read from Gradle and chosen at run time.
@@ -443,4 +456,8 @@ test("reads build variants and picks IntelliJ's default", () => {
   assert.equal(defaultVariant(variants), "interHmgDebug");
   assert.equal(defaultVariant(["release", "debug"]), "debug");
   assert.equal(defaultVariant([]), undefined);
+  const out = "cw-variant debug dev.app.debug\ncw-variant release dev.app build-only\ncw-variant staging dev.app.staging\n";
+  assert.deepEqual(parseVariants(out), ["debug", "release", "staging"]);
+  assert.deepEqual(parseBuildOnly(out), ["release"]);
+  assert.deepEqual(parseVariantIds(out), { debug: "dev.app.debug", release: "dev.app", staging: "dev.app.staging" });
 });
