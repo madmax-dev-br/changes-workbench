@@ -11,7 +11,9 @@ Rewritten on native VS Code UI, with no webview and no bundled editor: the packa
 - Git blame: current line at its end and in the status bar, and IntelliJ's annotation gutter tinted by age.
 - Apps: most used configurations first with the rest under More, filter and search, and IntelliJ's **Before launch** steps executed in order (Gradle tasks, Maven goals, npm scripts, other configurations).
 - Debug (new): start Android apps, Application/Kotlin configurations and Gradle `run`/`test` tasks in debug mode and attach automatically.
-- Devices (new): live list of phones and emulators, start emulators, choose where to run, Logcat.
+- Devices (new): live list of phones and emulators, start emulators, choose where to run.
+- Logcat (new) in the bottom panel, per device: Android Studio's query syntax (`package:mine`, `tag:`, `level:`, `is:crash`…), lines tagged with their app, stack frames open the file.
+- Network (new) in the bottom panel: the app's HTTP calls from OkHttp's logging interceptor, with status, duration, size, headers, bodies, Open in Editor and Copy as cURL.
 - Navigation without setup: ⌘-click / ⌘B to definition, hover, Find Usages for Kotlin and Java, parsed on first use; Search Everywhere, Go to Class and Go to Symbol over a declaration index built on demand, saved to disk and updated per file.
 - ⌘-click as in Android Studio: answered from the declaration index in milliseconds; member calls resolved by the receiver's type and its superclasses; named arguments go to the parameter; properties, constructor properties and Java fields indexed; library names no longer list unrelated project declarations.
 - Library and SDK sources: Compose, AndroidX, Kotlin, coroutines and other Gradle dependencies open in their sources (downloaded once when Gradle has none), JDK classes from `src.zip`, Android classes from the SDK sources (installed on request).

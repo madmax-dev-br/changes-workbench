@@ -713,6 +713,18 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     }
     await vscode.debug.startDebugging(folder, config);
   }
+  /** Application IDs of the project's Android apps, variants included: Logcat's `package:mine`. */
+  applicationIds() {
+    const ids = new Set<string>();
+    for (const runs of this.configs.values())
+      for (const r of runs) {
+        if (!r.android) continue;
+        if (r.android.applicationId) ids.add(r.android.applicationId);
+        const variants = this.context.workspaceState.get<Record<string, string> | string[]>(`variantIds:${r.android.module}`);
+        if (variants && !Array.isArray(variants)) for (const id of Object.values(variants)) ids.add(id);
+      }
+    return [...ids];
+  }
   /** IntelliJ's Attach to Process: debuggable apps on every device, local JVMs, or host:port. */
   private async attachToProcess() {
     const repo = await this.repos.active();

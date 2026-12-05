@@ -5,6 +5,8 @@ import { ChangesView } from "./native/changes";
 import { CommitsView } from "./native/commits";
 import { GitContent, SCHEME } from "./native/content";
 import { Devices } from "./native/devices";
+import { Logcat } from "./native/logcat";
+import { Network } from "./native/network";
 import { ExplorerDecorations } from "./native/explorer";
 import { Navigator } from "./native/nav";
 import { Navigation } from "./native/navigation";
@@ -21,13 +23,17 @@ export function activate(context: vscode.ExtensionContext) {
   const nav = new Navigator();
   const content = new GitContent(repos);
   const devices = new Devices(state);
+  const apps = new Apps(context, repos, devices);
+  const logcat = new Logcat(devices, state, () => apps.applicationIds());
   const api = {
     repos,
     changes: new ChangesView(repos, nav, state),
     commits: new CommitsView(repos, nav, state),
     blame: new BlameController(repos),
     devices,
-    apps: new Apps(context, repos, devices),
+    apps,
+    logcat,
+    network: new Network(logcat, devices, () => apps.applicationIds()),
     navigation: new Navigation(context),
     explorer: new ExplorerDecorations(repos),
   };

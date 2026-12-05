@@ -167,5 +167,43 @@ export async function run() {
     assert.match(text, /Presses/);
   });
 
+  await check("Logcat opens in the panel for a device, tagged by app", async () => {
+    api.devices.setAdb(process.env.CW_FAKE_ADB);
+    api.devices.start();
+    const phone = await until(() => api.devices.online()[0]);
+    assert.equal(phone.serial, "R58M123");
+    // Each device row opens Logcat in the bottom panel.
+    await vscode.commands.executeCommand("changesWorkbench.devices.logcat", phone);
+    const logcat = api.logcat as any;
+    await until(() => logcat.ready);
+    assert.equal(logcat.serial, "R58M123");
+    // The view is drawn by its script, which then received the lines with their app.
+    const sent: any[] = [];
+    const post = logcat.post.bind(logcat);
+    logcat.post = (m: any) => (sent.push(m), post(m));
+    logcat.follow("R58M123", true);
+    const lines = await until(() => sent.filter((m) => m.type === "lines").flatMap((m) => m.lines).find((l: any) => l[4] === "AndroidRuntime" && l[6]) && sent);
+    const crash = lines.filter((m: any) => m.type === "lines").flatMap((m: any) => m.lines).find((l: any) => l[4] === "AndroidRuntime");
+    assert.equal(crash[6], "com.shop.app");
+    // A stack frame opens the project's file at its line.
+    await logcat.openFrame("\tat com.shop.Checkout.pay(Checkout.kt:5)");
+    await until(() => vscode.window.activeTextEditor?.document.fileName.endsWith("Checkout.kt") && vscode.window.activeTextEditor.selection.active.line === 4);
+  });
+
+  await check("Network lists the app's HTTP calls from OkHttp's log", async () => {
+    const phone = api.devices.online()[0];
+    await vscode.commands.executeCommand("changesWorkbench.devices.network", phone);
+    const network = api.network as any;
+    await until(() => network.ready);
+    const call = await until(() => [...network.calls.values()].find((e: any) => e.done));
+    assert.equal(call.url, "https://api.shop.dev/items");
+    assert.equal(call.status, 200);
+    assert.equal(call.ms, 90);
+    assert.equal(call.responseBody, '{"items":[1,2]}');
+    assert.equal(call.pkg, "com.shop.app");
+    await network.message({ type: "curl", id: call.id });
+    assert.equal(await vscode.env.clipboard.readText(), "curl 'https://api.shop.dev/items'");
+  });
+
   await fs.writeFile(path.join(root, "..", "desktop-results.txt"), results.join("\n") + "\n");
 }

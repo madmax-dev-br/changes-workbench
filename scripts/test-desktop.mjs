@@ -44,6 +44,22 @@ await fs.mkdir(path.join(fixture, "src/shop"), { recursive: true });
 await fs.writeFile(path.join(fixture, "src/shop/PriceCalculator.kt"), "package shop\n\n/** Adds tax. */\nclass PriceCalculator {\n    fun total(value: Double): Double = value * 1.1\n}\n");
 await fs.writeFile(path.join(fixture, "src/Checkout.kt"), "import shop.PriceCalculator\n\nfun checkout() {\n    val calc = PriceCalculator()\n    println(calc.total(2.0))\n}\n");
 await fs.writeFile(path.join(fixture, "libs/core/Core.kt"), "object Core { val x = 1 }\n");
+// A fake adb with one phone: its device list, logcat and processes.
+const device = "R58M123\tdevice product:x model:Galaxy_S10 device:x transport_id:1\n";
+const fakeAdb = path.join(base, "adb");
+await fs.writeFile(
+  fakeAdb,
+  `#!/bin/sh
+case "$*" in
+  "track-devices -l") printf '%04x' ${Buffer.byteLength(device)}; printf '${device.replace(/\t/g, "\\t").replace(/\n/g, "\\n")}'; sleep 600 ;;
+  *"shell ps"*) printf '  PID NAME\\n 4321 com.shop.app\\n 1000 system_server\\n' ;;
+  *" logcat -c"*) ;;
+  *" logcat "*) printf '12-05 10:00:00.000  1000  1000 I ActivityManager: Start proc com.shop.app\\n12-05 10:00:01.000  4321  4321 E AndroidRuntime: FATAL EXCEPTION: main\\n12-05 10:00:01.001  4321  4321 E AndroidRuntime: \\tat com.shop.Checkout.pay(Checkout.kt:5)\\n'
+    printf '12-05 10:00:02.000  4321  4400 I okhttp.OkHttpClient: --> GET https://api.shop.dev/items\\n12-05 10:00:02.001  4321  4400 I okhttp.OkHttpClient: --> END GET\\n12-05 10:00:02.090  4321  4400 I okhttp.OkHttpClient: <-- 200 OK https://api.shop.dev/items (90ms)\\n12-05 10:00:02.091  4321  4400 I okhttp.OkHttpClient: content-type: application/json\\n12-05 10:00:02.092  4321  4400 I okhttp.OkHttpClient: \\n12-05 10:00:02.093  4321  4400 I okhttp.OkHttpClient: {\"items\":[1,2]}\\n12-05 10:00:02.094  4321  4400 I okhttp.OkHttpClient: <-- END HTTP (15-byte body)\\n'; sleep 600 ;;
+esac
+`,
+  { mode: 0o755 },
+);
 // A library in a Gradle cache of its own, with its sources jar.
 const gradle = path.join(base, "gradle");
 const lib = path.join(base, "lib");
@@ -86,7 +102,7 @@ await runTests({
   vscodeExecutablePath: executable,
   extensionDevelopmentPath: root,
   extensionTestsPath: path.resolve(".dev/desktop-test.cjs"),
-  extensionTestsEnv: { GRADLE_USER_HOME: gradle },
+  extensionTestsEnv: { GRADLE_USER_HOME: gradle, CW_FAKE_ADB: fakeAdb },
   launchArgs: [
     fixture,
     "--disable-extensions",

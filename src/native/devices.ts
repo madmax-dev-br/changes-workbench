@@ -42,7 +42,6 @@ export class Devices implements vscode.TreeDataProvider<Device | { avd: string }
       vscode.commands.registerCommand("changesWorkbench.devices.select", safe((d?: Device) => this.select(d))),
       vscode.commands.registerCommand("changesWorkbench.devices.refresh", safe(() => this.restart())),
       vscode.commands.registerCommand("changesWorkbench.devices.startEmulator", safe((n?: { avd: string }) => this.startEmulator(n?.avd))),
-      vscode.commands.registerCommand("changesWorkbench.devices.logcat", safe((d?: Device) => this.logcat(d))),
       vscode.commands.registerCommand("changesWorkbench.devices.copySerial", (d: Device) => vscode.env.clipboard.writeText(d.serial)),
     );
   }
@@ -212,14 +211,6 @@ export class Devices implements vscode.TreeDataProvider<Device | { avd: string }
     child.unref();
     void vscode.window.setStatusBarMessage(`$(loading~spin) Starting ${avd}…`, 15000);
   }
-  private async logcat(d?: Device) {
-    const device = d ?? (await this.target());
-    if (!device) return;
-    const terminal = vscode.window.createTerminal({ name: `Logcat · ${this.label(device)}` });
-    terminal.sendText(`"${this.adbPath}" -s ${device.serial} logcat -v color`);
-    terminal.show();
-  }
-
   getChildren(node?: Device | { avd: string }) {
     if (node) return [];
     this.start();

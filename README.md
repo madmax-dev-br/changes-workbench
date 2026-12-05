@@ -40,7 +40,17 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 
 ## Devices
 
-- Phones and emulators connected through adb, live (one `adb track-devices` process, no polling), with model and Android version, and the emulators you have created, ready to start. The selected device is in the status bar; click it to switch. **Open Logcat** per device.
+- Phones and emulators connected through adb, live (one `adb track-devices` process, no polling), with model and Android version, and the emulators you have created, ready to start. The selected device is in the status bar; click it to switch. Each device's **Logcat** button opens it in the bottom panel.
+
+## Logcat
+
+Android Studio's Logcat in the bottom panel: pick the device at the top, filter with the same query (`package:mine` for your apps, `package:com.app`, `tag:OkHttp`, `-tag:Choreographer`, `level:WARN`, `is:crash`, `is:stacktrace`, text or `/regex/`), and click a stack frame (`Checkout.kt:42`) to open the file at that line. Lines are tagged with the app that wrote them, colored by level, and only the visible rows are drawn, so long sessions stay fast. Pause, soft-wrap, clear (also on the device) and restart are on the toolbar; it resumes by itself when the device comes back.
+
+## Network
+
+The HTTP calls of your app, next to Logcat in the bottom panel (or the 🌐 button on a device): method, path and host, status, duration, size and app, with each call's headers and bodies (JSON pretty-printed), **Open in Editor**, and **Copy as cURL**. Filter by URL, method, status (`404`, `5xx`) or text in the bodies; **My apps** keeps only this project's apps.
+
+It reads what OkHttp's `HttpLoggingInterceptor` writes to Logcat (Retrofit included), so the app needs nothing else and no proxy or certificate is involved; calls running at the same time are told apart by thread. Level `BODY` shows headers and bodies, `HEADERS` and `BASIC` less. When no call appears, the view shows the two lines to add to the debug `OkHttpClient`.
 - Shown when the project has an Android app. Uses the adb of the project's SDK (`local.properties`), `ANDROID_HOME`, or the default SDK location.
 
 ## Navigation (Kotlin and Java, no setup)

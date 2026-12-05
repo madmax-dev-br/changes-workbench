@@ -62,6 +62,18 @@
           "title": "Workbench",
           "icon": "images/workbench.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "changesWorkbenchLogcat",
+          "title": "Logcat",
+          "icon": "images/workbench.svg"
+        },
+        {
+          "id": "changesWorkbenchNetwork",
+          "title": "Network",
+          "icon": "images/workbench.svg"
+        }
       ]
     },
     "views": {
@@ -84,6 +96,22 @@
           "name": "Devices",
           "when": "changesWorkbench.hasAndroid",
           "visibility": "collapsed"
+        }
+      ],
+      "changesWorkbenchLogcat": [
+        {
+          "type": "webview",
+          "id": "changesWorkbench.logcat",
+          "name": "Logcat",
+          "when": "changesWorkbench.hasAndroid || changesWorkbench.logcatOpened"
+        }
+      ],
+      "changesWorkbenchNetwork": [
+        {
+          "type": "webview",
+          "id": "changesWorkbench.network",
+          "name": "Network",
+          "when": "changesWorkbench.hasAndroid || changesWorkbench.logcatOpened"
         }
       ]
     },
@@ -392,6 +420,12 @@
         "command": "changesWorkbench.searchEverywhere.nextTab",
         "title": "Search Everywhere: Next Tab",
         "category": "Changes"
+      },
+      {
+        "command": "changesWorkbench.devices.network",
+        "title": "Open Network (HTTP calls)",
+        "category": "Changes",
+        "icon": "$(globe)"
       }
     ],
     "menus": {
@@ -622,6 +656,21 @@
           "command": "changesWorkbench.devices.copySerial",
           "when": "view == changesWorkbench.devices && viewItem =~ /^device/",
           "group": "1@1"
+        },
+        {
+          "command": "changesWorkbench.devices.logcat",
+          "when": "view == changesWorkbench.devices && viewItem == device",
+          "group": "0@1"
+        },
+        {
+          "command": "changesWorkbench.devices.network",
+          "when": "view == changesWorkbench.devices && viewItem == device",
+          "group": "inline@2"
+        },
+        {
+          "command": "changesWorkbench.devices.network",
+          "when": "view == changesWorkbench.devices && viewItem == device",
+          "group": "0@2"
         }
       ],
       "editor/title/context": [
@@ -757,6 +806,10 @@
         {
           "command": "changesWorkbench.searchEverywhere.nextTab",
           "when": "false"
+        },
+        {
+          "command": "changesWorkbench.devices.network",
+          "when": "changesWorkbench.hasAndroid"
         }
       ]
     },

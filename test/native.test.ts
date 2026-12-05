@@ -166,3 +166,69 @@ test("adb track-devices frames and device lines", () => {
   ]);
   assert.deepEqual(parseDeviceLines(frames[1]), []);
 });
+
+test("Logcat lines, processes and Android Studio's query syntax", async () => {
+  const { parseLogcatLine, parsePs, compileFilter, stackFrame } = await import("../src/host/logcat");
+  const line = parseLogcatLine("12-05 14:20:05.250  1234  1250 E AndroidRuntime: FATAL EXCEPTION: main")!;
+  assert.deepEqual(line, ["12-05 14:20:05.250", 1234, 1250, "E", "AndroidRuntime", "FATAL EXCEPTION: main", ""]);
+  assert.equal(parseLogcatLine("--------- beginning of main"), undefined);
+  assert.equal(parseLogcatLine("12-05 14:20:05.250  1  2 I okhttp.OkHttpClient:")![5], "");
+  assert.equal(parseLogcatLine("12-05 14:20:05.250  1  2 I tag with spaces: hi")![4], "tag with spaces");
+  const ps = parsePs("  PID NAME\n 1234 com.shop.app\n 1300 com.shop.app:sync\n    2 [kthreadd]\n");
+  assert.deepEqual([...ps], [[1234, "com.shop.app"], [1300, "com.shop.app:sync"]]);
+  const old = parsePs("USER     PID   PPID  VSIZE  RSS     WCHAN    PC         NAME\nu0_a12   999   1     100    10      ffff     0000 S com.old\n");
+  assert.equal(old.get(999), "com.old");
+  const l = (pkg: string, level: string, tag: string, msg: string) => ["", 1, 1, level, tag, msg, pkg] as any;
+  const mine = compileFilter("package:mine", ["com.shop.app"]);
+  assert.ok(mine(l("com.shop.app", "D", "x", "")) && mine(l("com.shop.app:sync", "D", "x", "")) && !mine(l("com.other", "D", "x", "")));
+  const f = compileFilter('level:warn -tag:Choreographer "card added"', []);
+  assert.ok(f(l("", "W", "Cart", "Card added to list")));
+  assert.ok(!f(l("", "I", "Cart", "card added")) && !f(l("", "E", "Choreographer", "card added")));
+  assert.ok(compileFilter("tag:OkHttp tag:Retrofit", [])(l("", "D", "Retrofit", "")));
+  assert.ok(compileFilter("/time=\\d+ms/", [])(l("", "D", "x", "done time=42ms")));
+  assert.ok(compileFilter("is:crash", [])(l("", "E", "AndroidRuntime", "FATAL EXCEPTION: main")));
+  // The filter also runs inside the webview, from its source text.
+  assert.ok(new Function(`const __name = (f) => f; return (${compileFilter.toString()})`)()("tag:Cart", [])(l("", "D", "Cart", "")));
+  assert.deepEqual(stackFrame("\tat com.shop.cart.Cart.add(Cart.kt:42)"), { cls: "com.shop.cart.Cart", file: "Cart.kt", line: 42 });
+});
+
+test("HTTP calls are rebuilt from OkHttp's logging interceptor, by thread", async () => {
+  const { HttpLogParser, toCurl } = await import("../src/host/http");
+  const p = new HttpLogParser();
+  const at = (tid: number, msg: string) => p.push(["12-05 10:00:00.000", 100, tid, "I", "okhttp.OkHttpClient", msg, "com.shop.app"]);
+  at(1, "--> POST https://api.shop.dev/cart http/1.1");
+  // A second call on another thread, interleaved.
+  at(2, "--> GET https://api.shop.dev/items?page=2");
+  at(1, "Content-Type: application/json; charset=utf-8");
+  at(1, "Content-Length: 11");
+  at(1, "");
+  at(1, '{"id":"it\'s"}');
+  at(1, "--> END POST (11-byte body)");
+  at(2, "--> END GET");
+  at(2, "<-- HTTP FAILED: java.net.UnknownHostException: Unable to resolve host");
+  at(1, "<-- 201 Created https://api.shop.dev/cart (84ms)");
+  at(1, "content-type: application/json");
+  at(1, "");
+  at(1, '{"items":[');
+  at(1, "x".repeat(4000));
+  at(1, "yy");
+  at(1, "]}");
+  const done = at(1, "<-- END HTTP (4011-byte body)")!;
+  assert.equal(done.method, "POST");
+  assert.equal(done.status, 201);
+  assert.equal(done.message, "Created");
+  assert.equal(done.ms, 84);
+  assert.deepEqual(done.requestHeaders[0], ["Content-Type", "application/json; charset=utf-8"]);
+  assert.equal(done.requestBody, '{"id":"it\'s"}');
+  assert.equal(done.requestNote, "11-byte body");
+  // A 4000-character piece continues on the next one; other pieces are separate lines.
+  assert.equal(done.responseBody, '{"items":[\n' + "x".repeat(4000) + "yy\n]}");
+  assert.equal(done.done, true);
+  assert.equal(toCurl(done), "curl -X POST 'https://api.shop.dev/cart' -H 'Content-Type: application/json; charset=utf-8' --data-raw '{\"id\":\"it'\\''s\"}'");
+  // BASIC level: one line each way.
+  at(3, "--> GET https://api.shop.dev/ping");
+  const basic = at(3, "<-- 204 https://api.shop.dev/ping (12ms, 0-byte body)")!;
+  assert.deepEqual([basic.status, basic.message, basic.done], [204, undefined, true]);
+  // Other tags are ignored.
+  assert.equal(p.push(["", 100, 1, "I", "Choreographer", "--> GET x", ""]), undefined);
+});
