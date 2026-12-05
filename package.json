@@ -363,6 +363,35 @@
         "command": "changesWorkbench.devices.copySerial",
         "title": "Copy Serial",
         "category": "Changes"
+      },
+      {
+        "command": "changesWorkbench.searchEverywhere",
+        "title": "Search Everywhere",
+        "category": "Changes",
+        "icon": "$(search)"
+      },
+      {
+        "command": "changesWorkbench.gotoClass",
+        "title": "Go to Class…",
+        "category": "Changes",
+        "icon": "$(symbol-class)"
+      },
+      {
+        "command": "changesWorkbench.gotoSymbol",
+        "title": "Go to Symbol…",
+        "category": "Changes",
+        "icon": "$(symbol-method)"
+      },
+      {
+        "command": "changesWorkbench.rebuildIndex",
+        "title": "Rebuild Declaration Index",
+        "category": "Changes",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "changesWorkbench.searchEverywhere.nextTab",
+        "title": "Search Everywhere: Next Tab",
+        "category": "Changes"
       }
     ],
     "menus": {
@@ -724,6 +753,10 @@
         {
           "command": "changesWorkbench.selectVariant",
           "when": "changesWorkbench.androidRun"
+        },
+        {
+          "command": "changesWorkbench.searchEverywhere.nextTab",
+          "when": "false"
         }
       ]
     },
@@ -804,11 +837,6 @@
         "command": "changesWorkbench.attachDebugger",
         "key": "ctrl+alt+f5",
         "mac": "alt+shift+f5",
-        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
-      },
-      {
-        "command": "workbench.action.quickOpen",
-        "key": "shift shift",
         "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
       },
       {
@@ -998,12 +1026,6 @@
         "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
       },
       {
-        "command": "workbench.action.showAllSymbols",
-        "key": "ctrl+alt+shift+n",
-        "mac": "cmd+alt+o",
-        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
-      },
-      {
         "command": "workbench.action.findInFiles",
         "key": "ctrl+shift+f",
         "mac": "cmd+shift+f",
@@ -1062,6 +1084,28 @@
         "key": "alt+left",
         "mac": "cmd+shift+[",
         "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.searchEverywhere",
+        "key": "shift shift",
+        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.gotoClass",
+        "key": "ctrl+n",
+        "mac": "cmd+o",
+        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.gotoSymbol",
+        "key": "ctrl+alt+shift+n",
+        "mac": "cmd+alt+o",
+        "when": "config.changesWorkbench.intellijKeymap && !terminalFocus"
+      },
+      {
+        "command": "changesWorkbench.searchEverywhere.nextTab",
+        "key": "tab",
+        "when": "changesWorkbench.searchEverywhere && inQuickOpen"
       }
     ],
     "configuration": {
@@ -1082,6 +1126,26 @@
           "default": 6,
           "minimum": 1,
           "description": "How many of your most used run configurations the Apps view lists before grouping the rest under More."
+        },
+        "changesWorkbench.navigation": {
+          "type": "string",
+          "enum": [
+            "on",
+            "auto",
+            "off"
+          ],
+          "default": "on",
+          "enumDescriptions": [
+            "Always answer ⌘-click, hover and Find Usages for Kotlin and Java.",
+            "Leave a language to its language server when one is active (Language Support for Java, a Kotlin extension).",
+            "Turn off this extension's navigation."
+          ],
+          "description": "Kotlin and Java navigation without a language server: go to definition (⌘-click, ⌘B), hover, Find Usages and Search Everywhere."
+        },
+        "changesWorkbench.explorerColors": {
+          "type": "boolean",
+          "default": true,
+          "description": "Color changed and unversioned files in the Explorer and editor tabs, and the folders that contain them, submodules included."
         }
       }
     },
@@ -1151,14 +1215,17 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
-    "test": "tsx --test test/git.test.ts test/runs.test.ts test/debug.test.ts test/search.test.ts test/native.test.ts",
+    "test": "tsx --test test/git.test.ts test/runs.test.ts test/debug.test.ts test/search.test.ts test/native.test.ts test/navigation.test.ts",
     "package": "vsce package --no-dependencies --out changes-workbench.vsix",
     "vscode:prepublish": "npm run check && npm run build",
     "format": "prettier --write src test scripts package.json tsconfig.json",
     "publish:openvsx": "npm run package && node scripts/publish-openvsx.mjs",
     "test:desktop": "node scripts/test-desktop.mjs"
   },
-  "dependencies": {},
+  "dependencies": {
+    "web-tree-sitter": "0.24.7",
+    "tree-sitter-wasms": "^0.1.13"
+  },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.96.0",

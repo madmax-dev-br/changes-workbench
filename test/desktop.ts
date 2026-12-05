@@ -40,6 +40,17 @@ export async function run() {
     assert.ok(labels.includes("libs/core"), JSON.stringify(labels));
   });
 
+  await check("changed files and their folders are colored in the Explorer", async () => {
+    const file = api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "src/App.kt")));
+    assert.equal((file.color as vscode.ThemeColor).id, "gitDecoration.modifiedResourceForeground");
+    assert.equal(file.propagate, true);
+    const sub = api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "libs/core/Core.kt")));
+    assert.ok(sub, "submodule file decorated");
+    const untracked = api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "notes.txt")));
+    assert.equal((untracked.color as vscode.ThemeColor).id, "gitDecoration.untrackedResourceForeground");
+    assert.equal(api.explorer.provideFileDecoration(vscode.Uri.file(path.join(root, "README.md"))), undefined);
+  });
+
   await check("unsaved edits appear as changes", async () => {
     const doc = await vscode.workspace.openTextDocument(path.join(root, "README.md"));
     const editor = await vscode.window.showTextDocument(doc);
@@ -122,6 +133,22 @@ export async function run() {
     // The configuration used becomes the selected one and moves up.
     const again = await api.apps.getChildren();
     assert.equal(again[0].run.name, "Hello");
+  });
+
+  await check("Cmd+click, hover, usages and Search Everywhere in Kotlin", async () => {
+    const uri = vscode.Uri.file(path.join(root, "src/Checkout.kt"));
+    await vscode.window.showTextDocument(uri);
+    const defs = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", uri, new vscode.Position(3, 17));
+    assert.ok(defs.some((d) => d.uri.fsPath.endsWith("PriceCalculator.kt") && d.range.start.line === 3), JSON.stringify(defs));
+    const local = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", uri, new vscode.Position(4, 14));
+    assert.ok(local.some((d) => d.uri.fsPath.endsWith("Checkout.kt") && d.range.start.line === 3), JSON.stringify(local));
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>("vscode.executeHoverProvider", uri, new vscode.Position(3, 17));
+    const text = hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
+    assert.match(text, /class PriceCalculator/);
+    const refs = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeReferenceProvider", uri, new vscode.Position(3, 17));
+    assert.ok(refs.length >= 3, String(refs.length));
+    const symbols = await vscode.commands.executeCommand<vscode.SymbolInformation[]>("vscode.executeWorkspaceSymbolProvider", "PriCal");
+    assert.equal(symbols[0]?.name, "PriceCalculator");
   });
 
   await fs.writeFile(path.join(root, "..", "desktop-results.txt"), results.join("\n") + "\n");

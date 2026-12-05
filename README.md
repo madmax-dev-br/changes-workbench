@@ -2,12 +2,13 @@
 
 An IntelliJ-style workbench for VS Code and Cursor, built only from native editor UI: a **Workbench** icon in the activity bar with **Changes**, **Commits**, **Apps** and **Devices**, VS Code's own diff editor, Git blame in the editor, and Run / Debug / Build for IntelliJ run configurations and Android apps.
 
-It ships as one ~100 KB script with no webview: nothing reloads when you switch views, Git is read only when a view is open and something changed, and what was read last is kept so views fill instantly on the next start.
+It ships without a webview: nothing reloads when you switch views, Git is read only when a view is open and something changed, and what was read last is kept so views fill instantly on the next start.
 
 ## Changes
 
 - Every changed file, compared with `HEAD`, unsaved edits included. Folders are compacted like IntelliJ (`app/src/main`), **unversioned files** are a group of their own, and every initialized submodule from `.gitmodules` (nested ones too) is a folder with its own changes; a submodule moved to another commit lists a **Submodule commit** entry.
 - Click a file for the native diff; the right side is the real file, so you can edit it and use the diff editor's **Revert Block** arrows. `Alt+→` / `Alt+←` (or the arrows in the diff's title bar) go to the next and previous file, `F7` / `⇧F7` to the next and previous change.
+- Changed and unversioned files are colored in the Explorer and editor tabs, and so are the folders that contain them, submodules included (`changesWorkbench.explorerColors`). With VS Code's Git extension on, it keeps its letters and the workbench adds only the colors.
 - **Show All Changes in One Diff** opens every change, or a folder's, in one scrolling multi-file diff. Toggle tree or list from the view's title bar.
 
 ## Commits
@@ -42,6 +43,13 @@ It ships as one ~100 KB script with no webview: nothing reloads when you switch 
 - Phones and emulators connected through adb, live (one `adb track-devices` process, no polling), with model and Android version, and the emulators you have created, ready to start. The selected device is in the status bar; click it to switch. **Open Logcat** per device.
 - Shown when the project has an Android app. Uses the adb of the project's SDK (`local.properties`), `ANDROID_HOME`, or the default SDK location.
 
+## Navigation (Kotlin and Java, no setup)
+
+- **⌘-click / `⌘B`** goes to the definition; hovering shows its signature and documentation; **Find Usages** (`⌥F7`) lists every whole-word use. No language server, Java runtime or project import is needed: the file is parsed with Tree-sitter on the first use, and imports, packages and scopes pick the right declaration. Ambiguous member calls list the candidates.
+- **Search Everywhere** (`Shift` `Shift`): classes, functions and files with camel-hump matching (`PriCal` finds `PriceCalculator`); `Tab` or the buttons switch between **All**, **Classes**, **Files** and **Symbols**. **Go to Class** is `⌘O` / `Ctrl+N`, **Go to Symbol** `⌘⌥O` / `Ctrl+Alt+Shift+N`; VS Code's own `#` symbol search uses the same index.
+- The declaration index is built on demand, the first time you search, with one ripgrep pass (about a quarter of a second for 100,000 declarations), saved to disk, and kept current file by file as files change. **Rebuild Declaration Index** starts it over.
+- `changesWorkbench.navigation`: `on` (default), `auto` to leave a language to its language server when one is active, or `off`.
+
 ## Shortcuts
 
 IntelliJ shortcuts are on by default (`changesWorkbench.intellijKeymap`): `⌘9` / `Alt+9` Changes, `⌘B` go to definition, `⌘⌥L` format, `⇧F6` rename, `⌥Enter` quick fix, `⌘D` duplicate line, `⌘E` recent files, `Shift Shift` search, and the run and debug keys above.
@@ -53,6 +61,8 @@ IntelliJ shortcuts are on by default (`changesWorkbench.intellijKeymap`): `⌘9`
 | `changesWorkbench.blame.currentLine` | `true` | Blame of the current line at its end and in the status bar. |
 | `changesWorkbench.apps.visible` | `6` | Configurations listed before **More**. |
 | `changesWorkbench.intellijKeymap` | `true` | IntelliJ shortcuts. |
+| `changesWorkbench.explorerColors` | `true` | Changed files and their folders colored in the Explorer. |
+| `changesWorkbench.navigation` | `on` | Kotlin/Java navigation: `on`, `auto`, `off`. |
 
 ## Privacy and limits
 

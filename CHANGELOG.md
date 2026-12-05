@@ -6,12 +6,14 @@ Rewritten on native VS Code UI, with no webview and no bundled editor: the packa
 
 - **Workbench** in the activity bar with **Changes**, **Commits**, **Apps** and **Devices** views. Views show the last known state at once and read Git again only when something changed and the view is open.
 - Changes: compacted folders, unversioned files apart, submodules as folders, tree or list, VS Code's diff editor (editable, with Revert Block), all changes in one multi-file diff, `Alt+←/→` between files.
+- Explorer colors changed and unversioned files and the folders that contain them, submodules included.
 - Commits (new): paged log with branch and tag labels, full message on hover, files per commit, filter by text and author, other branches, submodule logs, and file history that follows renames.
 - Git blame: current line at its end and in the status bar, and IntelliJ's annotation gutter tinted by age.
 - Apps: most used configurations first with the rest under More, filter and search, and IntelliJ's **Before launch** steps executed in order (Gradle tasks, Maven goals, npm scripts, other configurations).
 - Debug (new): start Android apps, Application/Kotlin configurations and Gradle `run`/`test` tasks in debug mode and attach automatically.
 - Devices (new): live list of phones and emulators, start emulators, choose where to run, Logcat.
-- Removed for now: the custom review panel, Search Everywhere and Find in Files panels, review marks and the deep language-server analysis.
+- Navigation without setup: ⌘-click / ⌘B to definition, hover, Find Usages for Kotlin and Java, parsed on first use; Search Everywhere, Go to Class and Go to Symbol over a declaration index built on demand, saved to disk and updated per file.
+- Removed for now: the Find in Files panel (VS Code's search is used), review marks and the deep language-server analysis.
 
 ## 0.7.0
 

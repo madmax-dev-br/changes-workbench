@@ -7,9 +7,15 @@ import type { SearchHit, SearchResult, TextQuery } from "../shared";
 /** The ripgrep that ships with VS Code and Cursor, else `rg` on PATH. */
 export function ripgrep(appRoot: string) {
   const exe = process.platform === "win32" ? "rg.exe" : "rg";
+  const platform = `${process.platform}-${process.arch}`;
   for (const dir of ["node_modules", "node_modules.asar.unpacked"])
-    for (const pkg of ["@vscode/ripgrep", "vscode-ripgrep"]) {
-      const file = path.join(appRoot, dir, pkg, "bin", exe);
+    for (const bin of [
+      path.join("@vscode/ripgrep", "bin"),
+      path.join("vscode-ripgrep", "bin"),
+      // VS Code 1.14x ships one package with a binary per platform.
+      path.join("@vscode/ripgrep-universal", "bin", platform),
+    ]) {
+      const file = path.join(appRoot, dir, bin, exe);
       if (existsSync(file)) return file;
     }
   return "rg";
@@ -124,7 +130,7 @@ export interface Declaration {
   column: number;
   type: boolean;
 }
-const sources = [
+export const sources = [
   "kt",
   "kts",
   "java",
@@ -188,6 +194,7 @@ export async function scanDeclarations(
   rg: string,
   root: string,
   signal?: AbortSignal,
+  paths: string[] = ["./"],
 ) {
   const out = await run(
     rg,
@@ -201,7 +208,8 @@ export async function scanDeclarations(
       "1M",
       ...sources.flatMap((ext) => ["-g", `*.${ext}`]),
       ...declarationPatterns.flatMap((p) => ["-e", p]),
-      "./",
+      "--",
+      ...paths,
     ],
     root,
     { signal, timeout: 120000, maxBytes: 512 * 1024 * 1024 },

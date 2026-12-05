@@ -5,7 +5,9 @@ import { ChangesView } from "./native/changes";
 import { CommitsView } from "./native/commits";
 import { GitContent, SCHEME } from "./native/content";
 import { Devices } from "./native/devices";
+import { ExplorerDecorations } from "./native/explorer";
 import { Navigator } from "./native/nav";
+import { Navigation } from "./native/navigation";
 import { Repos } from "./native/repos";
 
 /**
@@ -26,6 +28,8 @@ export function activate(context: vscode.ExtensionContext) {
     blame: new BlameController(repos),
     devices,
     apps: new Apps(context, repos, devices),
+    navigation: new Navigation(context),
+    explorer: new ExplorerDecorations(repos),
   };
   context.subscriptions.push(
     repos,

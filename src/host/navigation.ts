@@ -212,7 +212,15 @@ export class Navigator {
     }
   }
   async listFiles() {
-    this.files ??= run(
+    // ripgrep walks into submodules and nested repositories too, still honoring .gitignore.
+    this.files ??= (this.ripgrep
+      ? run(
+          this.ripgrep,
+          ["--files", "--null", "--no-messages", "-g", "*.kt", "-g", "*.kts", "-g", "*.java"],
+          this.root,
+          { timeout: 30000, maxBytes: 64 * 1024 * 1024 },
+        ).then((b) => Buffer.from(b.toString().replace(/(^|\0)\.\//g, "$1")))
+      : run(
       "git",
       [
         "ls-files",
@@ -226,7 +234,7 @@ export class Navigator {
         "*.java",
       ],
       this.root,
-    )
+    ))
       .then((b) => {
         const files = [...new Set(b.toString().split("\0").filter(Boolean))];
         this.stats.filesListed = files.length;

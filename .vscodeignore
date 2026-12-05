@@ -8,3 +8,5 @@
 !images/icon.png
 !images/workbench.svg
 !CHANGELOG.md
+!dist/parser-worker.cjs
+!assets/*.wasm
