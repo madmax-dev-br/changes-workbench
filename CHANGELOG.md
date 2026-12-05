@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0 (in development)
+## 2.0.0
 
-Rewritten on native VS Code UI, with no webview and no bundled editor: the package is about 100 KB instead of 4 MB, and nothing reloads when a view comes back.
+Rewritten on native VS Code UI, with no webview and no bundled editor: the package is about 550 KB (Kotlin and Java parsers included) instead of 4 MB, and nothing reloads when a view comes back.
 
 - **Workbench** in the activity bar with **Changes**, **Commits**, **Apps** and **Devices** views. Views show the last known state at once and read Git again only when something changed and the view is open.
 - Changes: compacted folders, unversioned files apart, submodules as folders, tree or list, VS Code's diff editor (editable, with Revert Block), all changes in one multi-file diff, `Alt+←/→` between files.
