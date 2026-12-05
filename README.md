@@ -44,6 +44,7 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 ## Debug
 
 - **Debug** starts the configuration ready for the debugger and attaches VS Code's Java debugger: Android apps are installed, started waiting for the debugger (so `onCreate` breakpoints hit) and attached on the selected device; Application/Kotlin configurations start their JVM listening on a free port; Gradle `run`/`test` tasks use `--debug-jvm`.
+- Maven configurations debug where their code runs, as in IntelliJ: `spring-boot:run` and `quarkus:dev` debug the app Maven forks, goals that run tests (`test`, `package`, `install`…) debug the test JVMs, and the rest (`exec:java`, plugins) debug Maven itself. When a run starts several JVMs one after the other, such as the tests of each module, the debugger attaches to each in turn. Stopping the debugger stops the run.
 - **Attach Debugger to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) attaches to debuggable apps on any device, local JVMs started with a JDWP agent, or any `host:port`.
 - It uses Microsoft's **Debugger for Java** with Red Hat's **Language Support for Java**, and offers to install them. Breakpoints bind in Java files; that debugger does not bind breakpoints in Kotlin files.
 

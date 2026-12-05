@@ -88,6 +88,31 @@ await fs.writeFile(
   sh("Hello", "echo main &gt;&gt; out.txt", '<option name="RunConfigurationTask" enabled="true" run_configuration_name="Prepare" run_configuration_type="ShConfigurationType" />'),
 );
 
+// A Maven configuration whose tests fork two JVMs, one after the other, as Surefire does in a
+// project with two modules: each waits for the debugger on the same port.
+const forks = path.join(fixture, "forks");
+await fs.mkdir(forks, { recursive: true });
+await fs.writeFile(path.join(forks, "Fork.java"), 'public class Fork { public static void main(String[] a) throws Exception { java.nio.file.Files.writeString(java.nio.file.Path.of("ran.txt"), a[0] + "\\n", java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND); } }\n');
+await fs.writeFile(
+  path.join(forks, "mvnw"),
+  `#!/bin/sh
+for arg in "$@"; do case "$arg" in -Dmaven.surefire.debug=*) agent="\${arg#-Dmaven.surefire.debug=}" ;; esac; done
+java $agent Fork.java core && java $agent Fork.java app
+`,
+  { mode: 0o755 },
+);
+await fs.writeFile(
+  path.join(fixture, ".run/Maven tests.run.xml"),
+  `<component name="ProjectRunConfigurationManager">
+  <configuration name="Maven tests" type="MavenRunConfiguration" factoryName="Maven">
+    <MavenSettings><option name="myRunnerParameters"><MavenRunnerParameters>
+      <option name="goals"><list><option value="test" /></list></option>
+      <option name="workingDirPath" value="$PROJECT_DIR$/forks" />
+    </MavenRunnerParameters></option></MavenSettings>
+  </configuration>
+</component>`,
+);
+
 execFileSync("node", ["scripts/build.mjs"], { stdio: "inherit" });
 await build({
   entryPoints: ["test/desktop.ts"],

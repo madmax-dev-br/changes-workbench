@@ -62,6 +62,7 @@ export interface BeforeStep {
  * then starts the app waiting for the debugger.
  */
 export type DebugPlan =
+  /** `{{PORT}}` in `command` is replaced too. */
   | { kind: "jvm"; command: string }
   | { kind: "flag"; command: string; port: number }
   | { kind: "env"; key: string }
@@ -132,6 +133,31 @@ const list = (node: XmlNode | undefined) =>
 /** POSIX-style quoting that also reads correctly in PowerShell for plain arguments. */
 export const quote = (arg: string) =>
   /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+
+/** Maven phases that run Surefire (and, from `integration-test` on, Failsafe). */
+const TEST_PHASES = new Set(["test", "package", "integration-test", "verify", "install", "deploy"]);
+/**
+ * How IntelliJ debugs a Maven configuration: where the code runs decides where the debug agent
+ * goes. Spring Boot, Quarkus and the tests run in JVMs Maven forks, so the agent goes to them
+ * through their plugin's property; anything else (`exec:java`, plugins) runs inside Maven itself,
+ * which gets the agent through `MAVEN_OPTS`. Only one JVM can listen on the port at a time. The
+ * agent option has no characters a shell treats specially, so it goes unquoted.
+ */
+export function mavenDebug(command: string, goals: string[], options = ""): DebugPlan {
+  const all = [...goals, ...options.split(/\s+/)];
+  if (all.some((g) => /^(?:org\.springframework\.boot:)?spring-boot(?:-maven-plugin)?(?::[\d.]+)?:(?:run|start|test-run)$/.test(g)))
+    return { kind: "jvm", command: `${command} -Dspring-boot.run.jvmArguments={{JDWP}}` };
+  if (all.some((g) => /^(?:io\.quarkus(?:\.platform)?:)?quarkus(?:-maven-plugin)?(?::[\d.]+)?:(?:dev|test)$/.test(g)))
+    return { kind: "jvm", command: `${command} -Ddebug={{PORT}} -Dsuspend=y -Ddebug-host=127.0.0.1` };
+  const skips = /(?:^|\s)-D(?:skipTests|maven\.test\.skip)(?:=true)?(?:\s|$)/.test(` ${options} `);
+  const tests = all.some((g) => TEST_PHASES.has(g) || /^(?:surefire|failsafe):(?:test|integration-test)$/.test(g));
+  if (tests && !skips)
+    return {
+      kind: "jvm",
+      command: `${command} -Dmaven.surefire.debug={{JDWP}} -Dmaven.failsafe.debug={{JDWP}}`,
+    };
+  return { kind: "env", key: "MAVEN_OPTS" };
+}
 
 /** A Gradle or Maven module somewhere below the repository root. */
 export interface BuildModule {
@@ -410,14 +436,17 @@ function resolveConfiguration(
             .filter((e) => e.attrs.value !== "false")
             .map((e) => e.attrs.key)
         : [];
+      const goals = list(option(parameters, "goals"));
+      const cmdOptions = macros(value(parameters, "cmdOptions"));
       run.command = [
         wrapper(ctx, run.cwd, "mvnw", "mvn"),
-        ...list(option(parameters, "goals")).map(quote),
+        ...goals.map(quote),
         enabled.length ? `-P ${quote(enabled.join(","))}` : "",
-        macros(value(parameters, "cmdOptions")),
+        cmdOptions,
       ]
         .filter(Boolean)
         .join(" ");
+      run.debug = mavenDebug(run.command, goals, cmdOptions);
       break;
     }
     case "ShConfigurationType": {

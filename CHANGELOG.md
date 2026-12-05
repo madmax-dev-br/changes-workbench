@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.1
+
+- Debug of Maven configurations: the debugger now attaches to every JVM a run starts on its port, one after the other. Before, it attached only to the first, and the next one (the tests of the next module, or the app after a Before launch step) waited for a debugger forever.
+- Maven run configurations (goals) can be debugged: `spring-boot:run` and `quarkus:dev` debug the forked app, test goals debug the test JVMs, and other goals debug Maven itself.
+- Stopping the debugger stops the run. If the debugger cannot attach, a notification offers **Retry** or **Stop** instead of leaving the JVM waiting.
+
 ## 2.2.0
 
 - **Pull** and **Push** in the status bar, with the incoming (`↓ 2`) and outgoing (`↑ 1`) commits of the active repository. Pull runs Update Project, Push lists the outgoing commits first.

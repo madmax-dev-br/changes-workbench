@@ -2,6 +2,7 @@
 import * as vscode from "vscode";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { gitUri } from "../src/native/content";
@@ -140,6 +141,39 @@ export async function run() {
     // The configuration used becomes the selected one and moves up.
     const again = await api.apps.getChildren();
     assert.equal(again[0].run.name, "Hello");
+  });
+
+  await check("Debug follows every JVM a Maven run forks, one after the other", async () => {
+    // A JDWP client in place of the Java debugger: handshake, resume, and wait for the JVM to end.
+    const ports: number[] = [];
+    api.apps.connector = {
+      ready: async () => true,
+      connect: async (_root: string, _label: string, port: number) => {
+        ports.push(port);
+        const socket = net.connect(port, "127.0.0.1");
+        await new Promise((resolve, reject) => socket.once("connect", resolve).once("error", reject));
+        socket.write("JDWP-Handshake");
+        // VirtualMachine.Resume: length 11, id 1, flags 0, command set 1, command 9.
+        socket.write(Buffer.from([0, 0, 0, 11, 0, 0, 0, 1, 0, 1, 9]));
+        socket.resume();
+        const ended = new Promise<void>((resolve) => socket.once("close", () => resolve()).once("error", () => resolve()));
+        return { ended, stop: async () => void socket.destroy() };
+      },
+    };
+    const nodes = await until(async () => {
+      const all = [...(await api.apps.getChildren())];
+      for (const n of [...all]) if (n.kind === "more") all.push(...(await api.apps.getChildren(n)));
+      return all.find((n: any) => n.run?.name === "Maven tests") && all;
+    });
+    const maven = nodes.find((n: any) => n.run?.name === "Maven tests");
+    await vscode.commands.executeCommand("changesWorkbench.debug", maven);
+    const ran = await until(async () => {
+      const text = await fs.readFile(path.join(root, "forks/ran.txt"), "utf8").catch(() => "");
+      return text.includes("app") && text;
+    }, 60000);
+    assert.equal(ran, "core\napp\n");
+    assert.equal(ports.length, 2);
+    assert.equal(ports[0], ports[1]);
   });
 
   await check("Cmd+click, hover, usages and Search Everywhere in Kotlin", async () => {

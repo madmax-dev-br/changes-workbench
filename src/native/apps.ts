@@ -658,7 +658,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   ) {
     const dbg = run.debug;
     if (!dbg) throw new Error(`'${run.name}' cannot be started in debug mode here. Use Attach Debugger instead.`);
-    if (!(await this.ensureJavaDebugger())) return;
+    if (!(await this.connector.ready())) return;
     const name = `Debug ${run.name}`;
     if (dbg.kind === "android") {
       const adb = this.devices.adb;
@@ -701,19 +701,94 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     const agent = `-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:${port}`;
     let command = run.command!;
     const runEnv = { ...run.env };
-    if (dbg.kind === "jvm") command = dbg.command.replace("{{JDWP}}", agent);
+    if (dbg.kind === "jvm") command = dbg.command.replaceAll("{{JDWP}}", agent).replaceAll("{{PORT}}", String(port));
     else if (dbg.kind === "flag") command = dbg.command;
     else runEnv[dbg.key] = [runEnv[dbg.key], agent].filter(Boolean).join(" ");
     const ended = this.execute(root, name, plan(run, all, { command, cwd: run.cwd, env: runEnv }), env);
     let finished = false;
     void ended.then(() => (finished = true));
-    await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Window, title: `Waiting for ${run.name} to listen for the debugger` },
-      async () => {
-        while (!finished && !(await listening(port))) await sleep(700);
-      },
-    );
-    if (!finished) await this.attach(root, { kind: "jvm", name: run.name, pid: 0, host: "127.0.0.1", port });
+    await this.follow(root, run.name, port, () => finished, ended, `${root}\0${name}`);
+  }
+  /**
+   * How Debug reaches a JVM listening on a port: Microsoft's Java debugger. Tests put a plain JDWP
+   * client here, as the editor they run in has no Java debugger.
+   */
+  connector: {
+    ready(): Promise<boolean>;
+    connect(root: string, label: string, port: number): Promise<{ ended: Promise<void>; stop(): Promise<void> } | undefined>;
+  } = {
+    ready: () => this.ensureJavaDebugger(),
+    connect: async (root, label, port) => {
+      const key = `${label}\0${port}\0${Date.now()}`;
+      let session: vscode.DebugSession | undefined;
+      let end!: () => void;
+      const ended = new Promise<void>((resolve) => (end = resolve));
+      const subs = [
+        vscode.debug.onDidStartDebugSession((s) => {
+          if (s.configuration.changesWorkbenchKey === key) session = s;
+        }),
+        vscode.debug.onDidTerminateDebugSession((s) => {
+          if (s !== session) return;
+          for (const d of subs) d.dispose();
+          end();
+        }),
+      ];
+      if (!(await this.attach(root, { kind: "jvm", name: label, pid: 0, host: "127.0.0.1", port }, "adb", key))) {
+        for (const d of subs) d.dispose();
+        return undefined;
+      }
+      return { ended, stop: async () => void (session && (await vscode.debug.stopDebugging(session))) };
+    },
+  };
+  /**
+   * Attaches to every JVM the run starts on the port, one after the other, as IntelliJ does: Maven
+   * forks one per module for the tests and Spring Boot forks the app, and each waits for a
+   * debugger (`suspend=y`). Stopping the debugger stops the run; the debugger stops with the run.
+   */
+  private async follow(root: string, label: string, port: number, finished: () => boolean, ended: Promise<unknown>, task: string) {
+    const waiting = vscode.window.setStatusBarMessage(`$(loading~spin) Waiting for ${label} to listen for the debugger…`);
+    try {
+      let attached = 0;
+      while (!finished()) {
+        const pid = await listener(port);
+        if (pid === undefined) {
+          await sleep(500);
+          continue;
+        }
+        waiting.dispose();
+        const started = Date.now();
+        const link = await this.connector.connect(root, attached ? `${label} #${attached + 1}` : label, port);
+        if (link) {
+          attached++;
+          await Promise.race([link.ended, ended]);
+          if (finished()) {
+            await link.stop();
+            break;
+          }
+          await sleep(800);
+          if (finished()) break;
+          // The same JVM listening again: the debugger was stopped, or it never got in. A JVM that
+          // exits stops listening, and the next one has another process ID.
+          const again = await listener(port);
+          if (again === undefined || again !== pid || pid < 0) continue;
+          if (Date.now() - started > 3000) {
+            await this.terminate(task);
+            break;
+          }
+        }
+        const choice = await vscode.window.showErrorMessage(
+          `The debugger could not attach to ${label}. It is waiting for one on port ${port}.`,
+          "Retry",
+          "Stop",
+        );
+        if (choice !== "Retry") {
+          await this.terminate(task);
+          break;
+        }
+      }
+    } finally {
+      waiting.dispose();
+    }
   }
   /** Attaching uses Microsoft's Java debugger, which needs Red Hat's Java language support. */
   private async ensureJavaDebugger() {
@@ -727,7 +802,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     for (const id of missing) await vscode.commands.executeCommand("workbench.extensions.installExtension", id);
     return true;
   }
-  private async attach(root: string, target: DebugTarget, adb = "adb") {
+  private async attach(root: string, target: DebugTarget, adb = "adb", key?: string): Promise<boolean> {
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root));
     const config: vscode.DebugConfiguration = {
       type: "java",
@@ -737,6 +812,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       port: target.port,
       timeout: 30000,
       sourcePaths: await sourcePaths((await this.moduleList(root)).map((m) => m.dir)),
+      ...(key ? { changesWorkbenchKey: key } : {}),
     };
     if (target.kind === "android") {
       const port = await forwardJdwp(adb, target.serial!, target.pid);
@@ -749,10 +825,11 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       if (!(await vscode.debug.startDebugging(folder, config))) {
         sub.dispose();
         await removeForward(adb, target.serial!, port);
+        return false;
       }
-      return;
+      return true;
     }
-    await vscode.debug.startDebugging(folder, config);
+    return vscode.debug.startDebugging(folder, config);
   }
   /** Application IDs of the project's Android apps, variants included: Logcat's `package:mine`. */
   applicationIds() {
@@ -847,16 +924,20 @@ function freePort() {
     });
   });
 }
-/** Whether something listens on the port, checked without connecting (a JDWP agent accepts one client). */
-async function listening(port: number) {
+/**
+ * The process listening on the port (-1 when the system does not say which), checked without
+ * connecting: a JDWP agent accepts a single client.
+ */
+async function listener(port: number): Promise<number | undefined> {
   try {
     if (win) {
       const out = (await exec("netstat", ["-ano", "-p", "TCP"], os.homedir(), { timeout: 5000 })).toString();
-      return new RegExp(`:${port}\\s+\\S+\\s+LISTENING`).test(out);
+      const m = new RegExp(`:${port}\\s+\\S+\\s+LISTENING\\s+(\\d+)`).exec(out);
+      return m ? Number(m[1]) || -1 : undefined;
     }
-    const out = await exec("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], os.homedir(), { timeout: 5000 });
-    return out.toString().trim().length > 0;
+    const out = (await exec("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], os.homedir(), { timeout: 5000 })).toString().trim();
+    return out ? Number(out.split("\n")[0]) || -1 : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }

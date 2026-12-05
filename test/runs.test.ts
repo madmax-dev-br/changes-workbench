@@ -14,6 +14,7 @@ import {
   resolveRuns,
   withVariant,
   type BuildModule,
+  mavenDebug,
 } from "../src/host/runs";
 import { revertChange } from "../src/shared";
 
@@ -460,4 +461,25 @@ test("reads build variants and picks IntelliJ's default", () => {
   assert.deepEqual(parseVariants(out), ["debug", "release", "staging"]);
   assert.deepEqual(parseBuildOnly(out), ["release"]);
   assert.deepEqual(parseVariantIds(out), { debug: "dev.app.debug", release: "dev.app", staging: "dev.app.staging" });
+});
+
+test("Maven configurations debug where their code runs", () => {
+  const mvn = "mvn";
+  assert.deepEqual(mavenDebug(mvn, ["spring-boot:run"]), {
+    kind: "jvm",
+    command: "mvn -Dspring-boot.run.jvmArguments={{JDWP}}",
+  });
+  assert.equal(mavenDebug(mvn, ["org.springframework.boot:spring-boot-maven-plugin:3.2.0:run"]).kind, "jvm");
+  assert.deepEqual(mavenDebug(mvn, ["quarkus:dev"]), {
+    kind: "jvm",
+    command: "mvn -Ddebug={{PORT}} -Dsuspend=y -Ddebug-host=127.0.0.1",
+  });
+  // Tests run in forked JVMs, one per module.
+  const tests = mavenDebug(mvn, ["clean", "install"]);
+  assert.equal(tests.kind, "jvm");
+  assert.match((tests as { command: string }).command, /-Dmaven\.surefire\.debug=\{\{JDWP\}\} -Dmaven\.failsafe\.debug=\{\{JDWP\}\}$/);
+  assert.equal(mavenDebug(mvn, ["test"], "-Dtest=FooTest").kind, "jvm");
+  // Skipped tests, exec:java and other plugins run inside Maven.
+  assert.deepEqual(mavenDebug(mvn, ["clean", "package"], "-DskipTests"), { kind: "env", key: "MAVEN_OPTS" });
+  assert.deepEqual(mavenDebug(mvn, ["compile", "exec:java"]), { kind: "env", key: "MAVEN_OPTS" });
 });
