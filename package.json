@@ -2,7 +2,7 @@
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
   "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -291,6 +291,18 @@
         "title": "Show Commit of Current Line",
         "category": "Changes",
         "icon": "$(git-commit)"
+      },
+      {
+        "command": "changesWorkbench.blame.close",
+        "title": "Close Annotations",
+        "category": "Changes",
+        "icon": "$(close)"
+      },
+      {
+        "command": "changesWorkbench.blame.toggleLine",
+        "title": "Toggle Line Blame (author at the end of the line)",
+        "category": "Changes",
+        "icon": "$(eye-closed)"
       },
       {
         "command": "changesWorkbench.run",
@@ -848,6 +860,11 @@
           "group": "9_git@1"
         },
         {
+          "command": "changesWorkbench.blame.close",
+          "when": "changesWorkbench.annotated",
+          "group": "9_git@1"
+        },
+        {
           "command": "changesWorkbench.fileHistory",
           "when": "resourceScheme == file",
           "group": "9_git@2"
@@ -857,6 +874,11 @@
         {
           "command": "changesWorkbench.toggleBlame",
           "when": "!changesWorkbench.annotated",
+          "group": "1_git@1"
+        },
+        {
+          "command": "changesWorkbench.blame.close",
+          "when": "changesWorkbench.annotated",
           "group": "1_git@1"
         }
       ],
@@ -880,6 +902,11 @@
           "command": "changesWorkbench.conflicts.markResolved",
           "when": "isMergeEditor || activeEditor == workbench.editor.mergeEditor",
           "group": "navigation@2"
+        },
+        {
+          "command": "changesWorkbench.blame.close",
+          "when": "changesWorkbench.annotated && !isInDiffEditor",
+          "group": "navigation@90"
         }
       ],
       "commandPalette": [
@@ -986,6 +1013,10 @@
         {
           "command": "changesWorkbench.conflicts.markResolved",
           "when": "isMergeEditor || activeEditor == workbench.editor.mergeEditor"
+        },
+        {
+          "command": "changesWorkbench.blame.close",
+          "when": "changesWorkbench.annotated"
         }
       ]
     },

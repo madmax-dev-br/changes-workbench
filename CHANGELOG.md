@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+
+- **Pull** and **Push** in the status bar, with the incoming (`↓ 2`) and outgoing (`↑ 1`) commits of the active repository. Pull runs Update Project, Push lists the outgoing commits first.
+- Update Project says how many commits came in and how many files they changed, or that the project is already up to date.
+- **Close Annotations** closes Git blame's gutter: right-click the line numbers or the editor, the ✕ in the editor title bar, or the link in the blame hover. **Hide Line Blame** in the hover (or **Toggle Line Blame**) turns off the author at the end of the line.
+
 ## 2.1.0
 
 - **Update Project** (`⌘T`): fetch, then merge or rebase onto the tracked branch in every repository, with local changes stashed and put back; **View Changes** shows what came in. **Push…** (`⇧⌘K`) lists the outgoing commits first. **Fetch** and **Merge…** (any local or remote branch) in the Changes title bar.

@@ -7,7 +7,7 @@ import { run } from "../host/process";
 import type { Change } from "../shared";
 import { gitUri } from "./content";
 import type { Repo, Repos } from "./repos";
-import { errorMessage, safe } from "./util";
+import { debounce, errorMessage, safe } from "./util";
 
 /** Network operations wait for the remote; local ones never take this long. */
 const REMOTE = 5 * 60_000;
@@ -45,7 +45,26 @@ const mergeResult = (tab?: vscode.Tab): vscode.Uri | undefined => {
  */
 export class Vcs implements vscode.Disposable {
   private subs: vscode.Disposable[] = [];
+  /** Pull and Push in the status bar, with the incoming and outgoing commits of the active repository. */
+  private pullStatus = vscode.window.createStatusBarItem("changesWorkbench.pull", vscode.StatusBarAlignment.Left, 49.2);
+  private pushStatus = vscode.window.createStatusBarItem("changesWorkbench.push", vscode.StatusBarAlignment.Left, 49.1);
   constructor(private repos: Repos) {
+    this.pullStatus.name = "Pull (Update Project)";
+    this.pushStatus.name = "Push";
+    this.pullStatus.command = "changesWorkbench.git.update";
+    this.pushStatus.command = "changesWorkbench.git.push";
+    const counts = debounce(() => void this.showCounts(), 300);
+    const timer = setInterval(counts, 60_000);
+    this.subs.push(
+      this.pullStatus,
+      this.pushStatus,
+      { dispose: () => clearInterval(timer) },
+      repos.onDidChange(counts),
+      repos.onDidChangeRepos(counts),
+      vscode.window.onDidChangeActiveTextEditor(counts),
+      vscode.window.onDidChangeWindowState((w) => w.focused && counts()),
+    );
+    counts();
     const cmd = (id: string, fn: (...args: any[]) => unknown) => vscode.commands.registerCommand(id, safe(fn));
     this.subs.push(
       cmd("changesWorkbench.git.update", () => this.update()),
@@ -105,6 +124,31 @@ export class Vcs implements vscode.Disposable {
     return snapshot.changes.filter((c) => c.status === "U");
   }
 
+  private async showCounts() {
+    const repo = await this.repos.active();
+    if (!repo) {
+      this.pullStatus.hide();
+      this.pushStatus.hide();
+      return;
+    }
+    const upstream = await this.upstream(repo);
+    let ahead = 0,
+      behind = 0;
+    if (upstream)
+      [ahead, behind] = (await this.git(repo, ["rev-list", "--left-right", "--count", "HEAD...@{u}"]).catch(() => "0 0")).trim().split(/\s+/).map(Number);
+    const where = this.repos.known().length > 1 ? `${repo.name} · ` : "";
+    this.pullStatus.text = behind ? `$(arrow-down) ${behind}` : "$(arrow-down)";
+    this.pullStatus.tooltip = upstream
+      ? `Pull (Update Project) · ${where}${behind ? `${behind} incoming commit${behind === 1 ? "" : "s"} from ${upstream}` : `up to date with ${upstream} as of the last fetch`}`
+      : `Pull (Update Project) · ${where}no tracked branch`;
+    this.pushStatus.text = ahead ? `$(arrow-up) ${ahead}` : "$(arrow-up)";
+    this.pushStatus.tooltip = upstream
+      ? `Push · ${where}${ahead ? `${ahead} outgoing commit${ahead === 1 ? "" : "s"} to ${upstream}` : "nothing to push"}`
+      : `Push · ${where}branch not published yet`;
+    this.pullStatus.show();
+    this.pushStatus.show();
+  }
+
   // ── Update Project, Fetch, Push ───────────────────────────────────────────────────────────
   /** IntelliJ's Update Project (⌘T): fetch, then merge or rebase every repository onto its tracked branch. */
   private async update() {
@@ -155,20 +199,30 @@ export class Vcs implements vscode.Disposable {
       },
     );
     for (const r of repos) r.markStale();
+    void this.showCounts();
     if (conflicted.length) return this.showConflicts(conflicted[0]);
     const updated = results.filter((r) => r.after && r.after !== r.before);
+    const many = repos.length > 1;
     if (!updated.length) {
       const notes = results.filter((r) => r.note && r.note !== "up to date");
       void vscode.window.showInformationMessage(
-        notes.length ? notes.map((r) => `${r.repo.name}: ${r.note}`).join(" · ") : "All files are up-to-date.",
+        notes.length ? `Update Project: ${notes.map((r) => `${r.repo.name}: ${r.note}`).join(" · ")}` : "Already up to date: no new commits.",
       );
       return;
     }
-    const summaries = await Promise.all(updated.map(async (u) => ({ ...u, files: await this.changedFiles(u.repo, u.before, u.after) })));
+    const summaries = await Promise.all(
+      updated.map(async (u) => ({
+        ...u,
+        files: await this.changedFiles(u.repo, u.before, u.after),
+        commits: Number((await this.git(u.repo, ["rev-list", "--count", `${u.before}..${u.after}`])).trim()),
+      })),
+    );
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const commits = summaries.reduce((n, s) => n + s.commits, 0);
     const files = summaries.reduce((n, s) => n + s.files.length, 0);
-    const commits = await Promise.all(updated.map((u) => this.git(u.repo, ["rev-list", "--count", `${u.before}..${u.after}`]).then(Number)));
+    const detail = many ? ` (${summaries.map((s) => `${s.repo.name}: ${s.commits}`).join(", ")})` : "";
     const pick = await vscode.window.showInformationMessage(
-      `Updated ${files} file${files === 1 ? "" : "s"} from ${commits.reduce((a, b) => a + b, 0)} commit${commits.reduce((a, b) => a + b, 0) === 1 ? "" : "s"}.`,
+      `Pulled ${plural(commits, "commit")}, ${plural(files, "file")} changed${detail}.`,
       "View Changes",
     );
     if (pick) for (const s of summaries) await this.showRange(s.repo, s.before, s.after, s.files, `Updated · ${s.repo.name}`);
@@ -218,6 +272,7 @@ export class Vcs implements vscode.Disposable {
       }
     });
     for (const r of repos) r.markStale();
+    void this.showCounts();
     const pick = await vscode.window.showInformationMessage(lines.length ? `Fetched. ${lines.join(" · ")}` : "Fetched. Nothing incoming.", ...(lines.some((l) => !/: 0 incoming/.test(l)) ? ["Update Project"] : []));
     if (pick) await this.update();
   }
@@ -256,6 +311,7 @@ export class Vcs implements vscode.Disposable {
       throw e;
     }
     repo.markStale();
+    void this.showCounts();
     void vscode.window.showInformationMessage(`Pushed ${log.length} commit${log.length === 1 ? "" : "s"} to ${target}.`);
   }
 

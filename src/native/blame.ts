@@ -75,6 +75,16 @@ export class BlameController implements vscode.Disposable {
       }),
       vscode.commands.registerCommand("changesWorkbench.toggleBlame", safe((uri?: vscode.Uri) => this.toggle(uri))),
       vscode.commands.registerCommand("changesWorkbench.blame.show", safe(() => this.showLineCommit())),
+      vscode.commands.registerCommand("changesWorkbench.blame.close", safe((uri?: vscode.Uri) => this.close(uri))),
+      vscode.commands.registerCommand(
+        "changesWorkbench.blame.toggleLine",
+        safe(async () => {
+          const config = vscode.workspace.getConfiguration("changesWorkbench.blame");
+          const on = !this.enabled();
+          await config.update("currentLine", on, vscode.ConfigurationTarget.Global);
+          void vscode.window.setStatusBarMessage(on ? "$(eye) Line blame on" : "$(eye-closed) Line blame off", 2500);
+        }),
+      ),
     );
     void this.showLine();
     this.syncContext();
@@ -171,7 +181,7 @@ export class BlameController implements vscode.Disposable {
   }
   private hover(line: BlameLine, blame: Blame) {
     const md = new vscode.MarkdownString(undefined, true);
-    md.isTrusted = { enabledCommands: ["changesWorkbench.showCommit", "changesWorkbench.blame.copy"] };
+    md.isTrusted = { enabledCommands: ["changesWorkbench.showCommit", "changesWorkbench.blame.copy", "changesWorkbench.blame.close", "changesWorkbench.blame.toggleLine"] };
     if (line.local) {
       md.appendMarkdown("$(edit) **Uncommitted changes**");
       return md;
@@ -181,6 +191,11 @@ export class BlameController implements vscode.Disposable {
     md.appendText(line.summary);
     md.appendMarkdown(`\n\n[$(diff-multiple) Show commit](command:changesWorkbench.showCommit?${args})`);
     if (line.path !== blame.path) md.appendMarkdown(` · from \`${esc(line.path)}\``);
+    md.appendMarkdown(
+      this.annotated.size && vscode.window.activeTextEditor && this.annotated.has(vscode.window.activeTextEditor.document.uri.toString())
+        ? " · [$(close) Close Annotations](command:changesWorkbench.blame.close)"
+        : " · [$(eye-closed) Hide Line Blame](command:changesWorkbench.blame.toggleLine)",
+    );
     return md;
   }
   private async toggle(uri?: vscode.Uri) {
@@ -194,6 +209,17 @@ export class BlameController implements vscode.Disposable {
     } else {
       this.annotated.add(key);
       await this.annotate(editor);
+    }
+    this.syncContext();
+    void this.showLine();
+  }
+  /** IntelliJ's "Close Annotations"; every annotated editor when none is given or active. */
+  private close(uri?: vscode.Uri) {
+    const key = (uri ?? vscode.window.activeTextEditor?.document.uri)?.toString();
+    const keys = key && this.annotated.has(key) ? [key] : [...this.annotated];
+    for (const k of keys) {
+      this.annotated.delete(k);
+      for (const editor of vscode.window.visibleTextEditors) if (editor.document.uri.toString() === k) editor.setDecorations(this.gutterDeco, []);
     }
     this.syncContext();
     void this.showLine();

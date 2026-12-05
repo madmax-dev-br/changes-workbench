@@ -13,7 +13,8 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 
 ## Update, Merge and conflicts
 
-- **Update Project** (`⌘T` / `Ctrl+T`, or the ⬇ arrow in Changes' title bar) fetches, then merges the tracked branch into every repository, or rebases onto it (`changesWorkbench.git.updateMethod`). Local changes are stashed and put back, submodules moved by the update are checked out, and **View Changes** opens what came in as one multi-file diff.
+- **Update Project** (`⌘T` / `Ctrl+T`, or the ⬇ arrow in Changes' title bar) fetches, then merges the tracked branch into every repository, or rebases onto it (`changesWorkbench.git.updateMethod`). Local changes are stashed and put back, submodules moved by the update are checked out, and **View Changes** opens what came in as one multi-file diff. A notification says how many commits came in, or that everything is up to date.
+- **Pull** (`↓`) and **Push** (`↑`) sit in the status bar with the incoming and outgoing commit counts of the active repository.
 - **Push…** (`⇧⌘K` / `Ctrl+Shift+K`) lists the outgoing commits before pushing, and sets the upstream of a new branch. **Fetch** and **Merge…** (a local or remote branch into the current one) are in the title bar's `…` menu.
 - When a merge, update, rebase or cherry-pick stops, **Merge Conflicts** comes first in Changes. Click a file for the **merge window**: VS Code's three-way merge editor with yours on the left, theirs on the right (named after the branches, or the upstream and your commit in a rebase) and the result below. **Accept Yours** and **Accept Theirs** take one side for the whole file; files deleted on one side ask which side to keep.
 - **Resolve Simple Conflicts** (the wand ✨), as in Android Studio: changes to different words of the same lines are merged, imports added on both sides are joined, and sides that differ only in whitespace take yours. In the merge window's title bar it fills in the conflicts it can and leaves the rest to you; on the Merge Conflicts group it resolves and stages every file whose conflicts are all simple.
@@ -29,7 +30,7 @@ It ships without a webview: nothing reloads when you switch views, Git is read o
 ## Git blame
 
 - The author and date of the line under the cursor appear at the end of it and in the status bar (turn off with `changesWorkbench.blame.currentLine`); click the status bar to open that commit.
-- **Annotate with Git Blame** (right-click the line numbers, or the editor) shows date and author beside every line, tinted by age; hover for the commit and **Show commit**. Unsaved and uncommitted lines show as such. Works in submodules and on files opened at a revision.
+- **Annotate with Git Blame** (right-click the line numbers, or the editor) shows date and author beside every line, tinted by age; hover for the commit and **Show commit**. Unsaved and uncommitted lines show as such. Works in submodules and on files opened at a revision. **Close Annotations** (line numbers or editor menu, the ✕ in the editor title bar, or the hover) closes it; the hover's **Hide Line Blame** turns off the line's author.
 
 ## Apps: run configurations
 

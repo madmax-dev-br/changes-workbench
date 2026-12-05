@@ -116,6 +116,11 @@ export async function run() {
     await vscode.window.showTextDocument(committed);
     await vscode.commands.executeCommand("changesWorkbench.toggleBlame");
     await vscode.commands.executeCommand("changesWorkbench.toggleBlame");
+    // Close Annotations, as IntelliJ's gutter menu.
+    await vscode.commands.executeCommand("changesWorkbench.toggleBlame");
+    assert.equal(api.blame.annotated.size, 1);
+    await vscode.commands.executeCommand("changesWorkbench.blame.close");
+    assert.equal(api.blame.annotated.size, 0);
   });
 
   await check("run configurations run their Before launch steps first", async () => {
@@ -276,12 +281,18 @@ export async function run() {
     git(other, "add", ".");
     git(other, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-m", "incoming");
     git(other, "push", "--quiet");
+    git(root, "fetch", "--quiet", "origin");
     const [repo] = await api.repos.all();
+    // The status bar's Pull shows the incoming commit.
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(root, "README.md")));
+    await api.vcs.showCounts();
+    assert.equal(api.vcs.pullStatus.text, "$(arrow-down) 1");
     const before = (await repo.read(true)).head;
     void vscode.commands.executeCommand("changesWorkbench.git.update");
     await until(async () => (await repo.read(true)).head !== before && (await fs.stat(path.join(root, "Incoming.kt")).catch(() => undefined)), 60000);
     // Local changes were stashed and put back.
     assert.ok((await repo.read(true)).changes.some((c: any) => c.path === "src/App.kt"));
+    await until(async () => (await api.vcs.showCounts(), api.vcs.pullStatus.text === "$(arrow-down)"));
   });
 
   await fs.writeFile(path.join(root, "..", "desktop-results.txt"), results.join("\n") + "\n");
