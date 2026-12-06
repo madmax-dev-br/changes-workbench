@@ -157,7 +157,9 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (have && !fresh) return have;
     let job = this.loads.get(root);
     if (!job) {
-      job = loadRuns(root, this.initScript)
+      const settings = vscode.workspace.getConfiguration();
+      const mavenHome = settings.get<string>("changesWorkbench.maven.home") || settings.get<string>("maven.executable.path") || undefined;
+      job = loadRuns(root, this.initScript, { home: mavenHome })
         .then(async (runs) => {
           this.configs.set(root, runs);
           await this.context.workspaceState.update(`apps:${root}`, runs);

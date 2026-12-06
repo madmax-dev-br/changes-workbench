@@ -2,7 +2,7 @@
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
   "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -1388,6 +1388,11 @@
           "default": true,
           "description": "Use IntelliJ shortcuts for review, run, navigation and editing."
         },
+        "changesWorkbench.maven.home": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Maven home folder (or its `bin/mvn`) for Maven run configurations of projects without a Maven wrapper. Empty: the Maven home set in the project (`.idea/workspace.xml`), then `mvn` on your login shell's PATH, `MAVEN_HOME`, SDKMAN or Homebrew, and last the Maven bundled with Android Studio or IntelliJ IDEA."
+        },
         "changesWorkbench.blame.currentLine": {
           "type": "boolean",
           "default": true,
@@ -1557,7 +1562,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
-    "test": "tsx --test test/git.test.ts test/runs.test.ts test/debug.test.ts test/search.test.ts test/native.test.ts test/navigation.test.ts test/libraries.test.ts test/merge.test.ts",
+    "test": "tsx --test test/git.test.ts test/runs.test.ts test/debug.test.ts test/search.test.ts test/native.test.ts test/navigation.test.ts test/libraries.test.ts test/merge.test.ts test/maven.test.ts",
     "package": "vsce package --no-dependencies --out changes-workbench.vsix",
     "vscode:prepublish": "npm run check && npm run build",
     "format": "prettier --write src test scripts package.json tsconfig.json",

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.2
+
+- Maven configurations find Maven the way Android Studio and IntelliJ do, instead of only `mvn` on the editor's PATH (which often lacks what your shell adds, so the run failed with "mvn: command not found"). They use the Maven wrapper when there is one, and otherwise, in order:
+  1. The new `changesWorkbench.maven.home` setting.
+  2. The Maven home set in the project (`.idea/workspace.xml`).
+  3. `mvn` on your login shell's PATH, aliases included.
+  4. `MAVEN_HOME`, SDKMAN or Homebrew.
+  5. The Maven bundled with Android Studio or IntelliJ IDEA.
+- The login shell's PATH is passed on to the run, so Maven finds `java`. When there is no JDK at all, Android Studio's runtime is used.
+- The project's Maven settings, and a configuration's own settings, are added to the command line as IntelliJ does: settings.xml (`-s`), the local repository, offline (`-o`), update snapshots (`-U`), threads (`-T`), skip tests, runner properties, VM options (`MAVEN_OPTS`), environment variables and the POM file (`-f`).
+
 ## 2.2.1
 
 - Debug of Maven configurations: the debugger now attaches to every JVM a run starts on its port, one after the other. Before, it attached only to the first, and the next one (the tests of the next module, or the app after a Before launch step) waited for a debugger forever.

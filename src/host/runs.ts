@@ -3,6 +3,18 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findAdb } from "./debug";
+import {
+  findJavaHome,
+  findMaven,
+  mavenArgs,
+  mavenCommand,
+  mavenSettings,
+  mergeMavenSettings,
+  projectMavenSettings,
+  realProbe,
+  type MavenSettings,
+  type Probe,
+} from "./maven";
 
 /**
  * An IntelliJ run configuration (`.run/*.run.xml`, `.idea/runConfigurations/*.xml` or
@@ -183,6 +195,12 @@ export interface RunContext {
   initScript: string;
   exists: (file: string) => boolean;
   env: Record<string, string | undefined>;
+  /** The command that starts Maven when there is no wrapper (see `findMaven`). */
+  maven?: string;
+  /** The project's Maven settings, from `.idea/workspace.xml`. */
+  mavenSettings?: MavenSettings;
+  /** Environment Maven needs that the editor's lacks: the login shell's PATH, a JAVA_HOME. */
+  mavenEnv?: Record<string, string>;
 }
 const context = (root: string, options: Partial<RunContext>): RunContext => ({
   root,
@@ -195,6 +213,10 @@ const context = (root: string, options: Partial<RunContext>): RunContext => ({
 const win = process.platform === "win32";
 /** A wrapper script next to (or above) the build wins over the tool on PATH, as in IntelliJ. */
 function wrapper(ctx: RunContext, start: string, name: string, tool: string) {
+  const maven = tool === "mvn" && ctx.maven;
+  // A Maven home chosen in the project's settings wins over the wrapper, as in IntelliJ.
+  const custom = ctx.mavenSettings?.home;
+  if (maven && custom && custom !== "BUNDLED" && custom !== "WRAPPER") return maven;
   for (let at = start; ; at = path.dirname(at)) {
     const script = path.join(at, win ? `${name}.bat` : name);
     if (ctx.exists(script))
@@ -203,7 +225,7 @@ function wrapper(ctx: RunContext, start: string, name: string, tool: string) {
           ? `.\\${name}.bat`
           : `./${name}`
         : quote(script);
-    if (at === ctx.root || path.dirname(at) === at) return tool;
+    if (at === ctx.root || path.dirname(at) === at) return (maven || tool);
   }
 }
 const inside = (parent: string, child: string) => {
@@ -438,15 +460,30 @@ function resolveConfiguration(
         : [];
       const goals = list(option(parameters, "goals"));
       const cmdOptions = macros(value(parameters, "cmdOptions"));
+      // The configuration's own settings, when it doesn't use the project's.
+      const own = (name: string, tag: string) => {
+        const o = findAll(config, "option").find((x) => x.attrs.name === name);
+        return o && find(o, tag);
+      };
+      const settings = mergeMavenSettings(
+        ctx.mavenSettings ?? {},
+        mavenSettings(own("myGeneralSettings", "MavenGeneralSettings"), own("myRunnerSettings", "MavenRunnerSettings"), macros),
+      );
+      const pom = value(parameters, "pomFileName");
+      const extra = mavenArgs(settings, quote).join(" ");
       run.command = [
         wrapper(ctx, run.cwd, "mvnw", "mvn"),
+        pom && pom !== "pom.xml" ? `-f ${quote(path.resolve(run.cwd, macros(pom)))}` : "",
+        extra,
         ...goals.map(quote),
         enabled.length ? `-P ${quote(enabled.join(","))}` : "",
         cmdOptions,
       ]
         .filter(Boolean)
         .join(" ");
-      run.debug = mavenDebug(run.command, goals, cmdOptions);
+      run.env = { ...ctx.mavenEnv, ...settings.env, ...run.env };
+      if (settings.vmOptions && !run.env.MAVEN_OPTS) run.env.MAVEN_OPTS = settings.vmOptions;
+      run.debug = mavenDebug(run.command, goals, `${extra} ${cmdOptions}`);
       break;
     }
     case "ShConfigurationType": {
@@ -532,6 +569,7 @@ function resolveConfiguration(
       if (module.kind === "maven") {
         run.cwd = module.dir;
         run.build = `${wrapper(ctx, module.dir, "mvnw", "mvn")} compile`;
+        run.env = { ...ctx.mavenEnv, ...run.env };
         if (vmArgs) run.env.MAVEN_OPTS = vmArgs;
         run.debug = { kind: "env", key: "MAVEN_OPTS" };
         run.command = [
@@ -645,6 +683,7 @@ function beforeStep(
         label: `Maven: ${goal}`,
         cwd,
         command: `${wrapper(ctx, cwd, "mvnw", "mvn")} -f ${quote(pom)} ${goal}`,
+        env: ctx.mavenEnv,
         skipped: goal ? undefined : "No Maven goal given.",
       };
     }
@@ -865,10 +904,36 @@ allprojects { project ->
   }
 }
 `;
+/** Which Maven runs the project's Maven configurations, with its settings and environment. */
+async function mavenContext(project: string, xmls: [string, string][], configured?: string, probe = realProbe()) {
+  const workspace = xmls.find(([f]) => f.endsWith(path.join(".idea", "workspace.xml")))?.[1];
+  const macros = (text: string) =>
+    text.replace(/\$PROJECT_DIR\$/g, project).replace(/\$USER_HOME\$/g, os.homedir());
+  const mavenSettings = workspace ? projectMavenSettings(parseXml(workspace), macros) : {};
+  const found = await findMaven(probe, configured, mavenSettings);
+  const mavenEnv: Record<string, string> = {};
+  // The login shell's PATH entries the editor lacks, so Maven finds `java` (and what it runs).
+  // Only when the editor's PATH lacks Maven or Java: asking the shell takes a moment.
+  const javaOnPath = (probe.env.PATH ?? "")
+    .split(path.delimiter)
+    .some((d) => d && probe.executable(path.join(d, probe.platform === "win32" ? "java.exe" : "java")));
+  const shell = probe.platform === "win32" || (found?.source === "PATH" && (javaOnPath || probe.env.JAVA_HOME)) ? undefined : await probe.shell();
+  const have = new Set((probe.env.PATH ?? "").split(path.delimiter));
+  const missing = (shell?.path ?? "").split(path.delimiter).filter((d) => d && !have.has(d));
+  if (missing.length) mavenEnv.PATH = [probe.env.PATH, ...missing].filter(Boolean).join(path.delimiter);
+  const javaHome = findJavaHome(probe, shell?.path);
+  if (javaHome) mavenEnv.JAVA_HOME = javaHome;
+  return {
+    maven: found && mavenCommand(probe, found.file, quote),
+    mavenSettings,
+    mavenEnv: Object.keys(mavenEnv).length ? mavenEnv : undefined,
+  };
+}
 /** Run configurations of the repository and of Gradle builds in its subfolders, by name. */
 export async function loadRuns(
   root: string,
   initScript = "changes-workbench-run.gradle",
+  maven: { home?: string; probe?: Probe } = {},
 ): Promise<RunConfiguration[]> {
   const modules = await findModules(root);
   const projects = [
@@ -886,7 +951,7 @@ export async function loadRuns(
   };
   const androidModules = new Set<string>();
   for (const project of projects) {
-    const options = { modules, initScript };
+    const options: Partial<RunContext> = { modules, initScript };
     const files: string[] = [];
     for (const folder of [".run", ".idea/runConfigurations"])
       try {
@@ -898,13 +963,14 @@ export async function loadRuns(
         );
       } catch {}
     files.push(path.join(project, ".idea", "workspace.xml"));
-    for (const file of files) {
-      let xml: string;
+    const xmls: [string, string][] = [];
+    for (const file of files)
       try {
-        xml = await fs.readFile(file, "utf8");
-      } catch {
-        continue;
-      }
+        xmls.push([file, await fs.readFile(file, "utf8")]);
+      } catch {}
+    if (modules.some((m) => m.kind === "maven") || xmls.some(([, x]) => /Maven/.test(x)))
+      Object.assign(options, await mavenContext(project, xmls, maven.home, maven.probe));
+    for (const [file, xml] of xmls) {
       for (const run of resolveRuns(xml, file, project, options)) {
         if (run.android) androidModules.add(run.android.module);
         add(run, project);
