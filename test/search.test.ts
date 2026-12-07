@@ -18,7 +18,8 @@ import {
 
 const rg = ripgrep(
   path.join(__dirname, "..", ".dev/cursor/Cursor.app/Contents/Resources/app"),
-);
+  {},
+) ?? "rg";
 const hasRipgrep = existsSync(rg);
 
 test("ranks like IntelliJ: exact, prefix, camel humps, then loose matches", () => {
@@ -187,4 +188,22 @@ test("tells code from comments and strings, as Find Usages needs", () => {
   assert.equal(at("f(/* Cart */ cart)", "Cart"), true);
   assert.equal(at("f(/* Cart */ cart)", "cart"), false);
   assert.equal(at("val c = 'C'; Cart()", "Cart"), false);
+});
+
+test("an unreadable folder keeps the declarations found everywhere else", { skip: !hasRipgrep || process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "changes-locked-"));
+  t.after(async () => {
+    await fs.chmod(path.join(dir, "locked"), 0o755).catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(dir, "core"), { recursive: true });
+  await fs.mkdir(path.join(dir, "locked"));
+  await fs.writeFile(path.join(dir, "core/Cart.kt"), "class CartRepository\n");
+  await fs.chmod(path.join(dir, "locked"), 0);
+  const declarations = await scanDeclarations(rg, dir);
+  assert.deepEqual(declarations.map((d) => d.name), ["CartRepository"]);
+});
+
+test("ripgrep is undefined when there is none, so Git searches instead", () => {
+  assert.equal(ripgrep("/nowhere", { PATH: "/nowhere/bin" }) === undefined || existsSync("/opt/homebrew/bin/rg") || existsSync("/usr/local/bin/rg") || existsSync("/usr/bin/rg"), true);
 });

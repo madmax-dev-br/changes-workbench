@@ -197,6 +197,8 @@ export interface RunContext {
   initScript: string;
   exists: (file: string) => boolean;
   env: Record<string, string | undefined>;
+  /** Shell that runs shell-script configurations without an interpreter of their own. */
+  shell?: string;
   /** The command that starts Maven when there is no wrapper (see `findMaven`). */
   maven?: string;
   /** The project's Maven settings, from `.idea/workspace.xml`. */
@@ -264,6 +266,24 @@ function moduleFor(ctx: RunContext, ideModule = "", mainClass = "") {
   }
   const jvm = candidates.filter((m) => !m.android);
   return jvm.length === 1 ? jvm[0] : undefined;
+}
+/**
+ * The Android app module of an `<module name="Shop.app.main">`. IntelliJ names it after the
+ * project, which may not be `rootProject.name` (the folder name, a rename), so the Gradle path
+ * (`app`, `feature.pay`) decides when the full name does not match.
+ */
+function androidModuleFor(ctx: RunContext, ideModule: string) {
+  const name = ideModule.replace(/\.(main|test|unitTest|androidTest)$/, "");
+  const apps = ctx.modules.filter((m) => m.android);
+  const exact = apps.find((m) => m.ideName === name);
+  if (exact) return exact;
+  const parts = name.split(".");
+  const bySuffix = apps.filter((m) => {
+    const path = m.gradlePath.split(":").filter(Boolean);
+    return path.length > 0 && path.length < parts.length && parts.slice(-path.length).join(".") === path.join(".");
+  });
+  // Several builds may have an `app`: prefer the one below the configuration's project.
+  return bySuffix.find((m) => inside(ctx.root, m.dir)) ?? bySuffix[0] ?? (apps.length === 1 && !name ? apps[0] : undefined);
 }
 const gradleTask = (module: BuildModule, task: string) =>
   `${module.gradlePath === ":" ? "" : module.gradlePath}:${task}`;
@@ -527,7 +547,7 @@ function resolveConfiguration(
         const script = macros(value(config, "SCRIPT_PATH"));
         if (!script) break;
         run.command = [
-          quote(macros(value(config, "INTERPRETER_PATH")) || "/bin/bash"),
+          quote(macros(value(config, "INTERPRETER_PATH")) || ctx.shell || "/bin/zsh"),
           macros(value(config, "INTERPRETER_OPTIONS")),
           quote(path.resolve(root, script)),
           macros(value(config, "SCRIPT_OPTIONS")),
@@ -639,12 +659,7 @@ function resolveConfiguration(
       break;
     }
     case "AndroidRunConfigurationType": {
-      const module = ctx.modules.find(
-        (m) =>
-          m.android &&
-          m.ideName ===
-            (find(config, "module")?.attrs.name ?? "").replace(/\.main$/, ""),
-      );
+      const module = androidModuleFor(ctx, find(config, "module")?.attrs.name ?? "");
       if (!module) {
         run.reason = "Its Android app module was not found.";
         break;
@@ -937,17 +952,70 @@ async function mavenContext(project: string, xmls: [string, string][], configure
     mavenEnv: Object.keys(mavenEnv).length ? mavenEnv : undefined,
   };
 }
+/**
+ * Every shared run configuration file below `root`: `.run/*.xml` in any folder (Android Studio
+ * lets each module keep its own) and `.idea/runConfigurations/*.xml`, with the folders that hold
+ * an `.idea` (IntelliJ projects of their own).
+ */
+export async function findRunFiles(root: string) {
+  const files: string[] = [];
+  const ideaDirs: string[] = [];
+  const xmls = async (dir: string) =>
+    (await fs.readdir(dir).catch(() => [] as string[]))
+      .filter((n) => n.endsWith(".xml"))
+      .sort()
+      .map((n) => path.join(dir, n));
+  let queue = [root];
+  let visited = 0;
+  for (let depth = 0; depth <= 8 && queue.length && visited < 8000; depth++) {
+    const next: string[] = [];
+    for (const dir of queue) {
+      if (++visited > 8000) break;
+      let entries: import("node:fs").Dirent[];
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        if (e.name === ".run") files.push(...(await xmls(path.join(dir, e.name))));
+        else if (e.name === ".idea") {
+          ideaDirs.push(dir);
+          files.push(...(await xmls(path.join(dir, e.name, "runConfigurations"))));
+        } else if (!e.name.startsWith(".") && !skipped.has(e.name)) next.push(path.join(dir, e.name));
+      }
+    }
+    queue = next;
+  }
+  return { files, ideaDirs };
+}
 /** Run configurations of the repository and of Gradle builds in its subfolders, by name. */
 export async function loadRuns(
   root: string,
   initScript = "changes-workbench-run.gradle",
   maven: { home?: string; probe?: Probe } = {},
+  shell?: string,
 ): Promise<RunConfiguration[]> {
   const modules = await findModules(root);
-  const projects = [
-    root,
-    ...new Set(modules.map((m) => m.buildRoot).filter((d) => d !== root)),
-  ].sort((a, b) => a.length - b.length);
+  const found = await findRunFiles(root);
+  // A `.run` folder anywhere (a module's own, `feature/pay/.run`) belongs to the IntelliJ project
+  // around it: the nearest folder with `.idea` or a Gradle settings file, else the repository.
+  const owners = new Set([root, ...modules.map((m) => m.buildRoot), ...found.ideaDirs]);
+  const ownerOf = (dir: string) => {
+    for (let at = dir; ; at = path.dirname(at)) {
+      if (owners.has(at)) return at;
+      if (at === root || path.dirname(at) === at) return root;
+    }
+  };
+  const runFiles = new Map<string, string[]>();
+  for (const file of found.files) {
+    const project = ownerOf(path.dirname(path.dirname(file)));
+    runFiles.set(project, [...(runFiles.get(project) ?? []), file]);
+  }
+  const projects = [...new Set([root, ...modules.map((m) => m.buildRoot), ...runFiles.keys()])].sort(
+    (a, b) => a.length - b.length,
+  );
   const runs: RunConfiguration[] = [];
   const add = (run: RunConfiguration, project: string) => {
     if (runs.some((r) => r.name === run.name)) {
@@ -959,17 +1027,9 @@ export async function loadRuns(
   };
   const androidModules = new Set<string>();
   for (const project of projects) {
-    const options: Partial<RunContext> = { modules, initScript };
-    const files: string[] = [];
-    for (const folder of [".run", ".idea/runConfigurations"])
-      try {
-        files.push(
-          ...(await fs.readdir(path.join(project, folder)))
-            .filter((n) => n.endsWith(".xml"))
-            .sort()
-            .map((n) => path.join(project, folder, n)),
-        );
-      } catch {}
+    const options: Partial<RunContext> = { modules, initScript, shell };
+    // The project's own `.run` first, then the modules' ones, then `.idea`.
+    const files = [...(runFiles.get(project) ?? [])].sort((a, b) => a.length - b.length || a.localeCompare(b));
     files.push(path.join(project, ".idea", "workspace.xml"));
     const xmls: [string, string][] = [];
     for (const file of files)

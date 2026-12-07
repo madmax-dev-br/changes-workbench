@@ -2,7 +2,7 @@ import { Worker } from "node:worker_threads";
 import path from "node:path";
 import * as fs from "node:fs/promises";
 import { hash, inside, type Buffers } from "./git";
-import { run } from "./process";
+import { RG_OK, run } from "./process";
 import type { LibraryQuery, ParsedFile, Navigation, SymbolInfo } from "../shared";
 import { JAVA_DEFAULTS, KOTLIN_DEFAULTS } from "./libraries";
 interface CacheEntry {
@@ -278,7 +278,7 @@ export class Navigator {
               "./",
             ],
             this.root,
-            { signal, timeout: 5000, maxBytes: 4 * 1024 * 1024 },
+            { signal, timeout: 30000, maxBytes: 16 * 1024 * 1024, okCodes: RG_OK },
           )
         : await run(
             "git",
@@ -292,7 +292,8 @@ export class Navigator {
               ...globs,
             ],
             this.root,
-            { signal, timeout: 5000, maxBytes: 4 * 1024 * 1024 },
+            // git grep exits 1 when nothing matched.
+            { signal, timeout: 30000, maxBytes: 16 * 1024 * 1024, okCodes: [0, 1] },
           );
       return out
         .toString()
@@ -301,6 +302,7 @@ export class Navigator {
         .map((f) => f.replace(/^\.\//, ""));
     } catch (e) {
       if (signal?.aborted) throw e;
+      console.warn("Navigation search failed:", e);
       return [];
     }
   }
@@ -311,7 +313,7 @@ export class Navigator {
           this.ripgrep,
           ["--files", "--null", "--no-messages", "-g", "*.kt", "-g", "*.kts", "-g", "*.java"],
           this.root,
-          { timeout: 30000, maxBytes: 64 * 1024 * 1024 },
+          { timeout: 120000, maxBytes: 64 * 1024 * 1024, okCodes: RG_OK },
         ).then((b) => Buffer.from(b.toString().replace(/(^|\0)\.\//g, "$1")))
       : run(
       "git",

@@ -8,7 +8,7 @@ import path from "node:path";
 import { findAdb } from "../host/debug";
 import { Libraries, declarationIn, declarationSnippet, queryFromSource, type LibraryHit } from "../host/libraries";
 import { Navigator } from "../host/navigation";
-import { run } from "../host/process";
+import { RG_OK, run } from "../host/process";
 import { inCommentOrString, rank, ripgrep, scanDeclarations, sources, type Declaration } from "../host/search";
 import type { LibraryQuery, SymbolInfo } from "../shared";
 import { debounce, errorMessage, posix, safe } from "./util";
@@ -65,8 +65,9 @@ class DeclarationIndex {
   building = false;
   constructor(
     readonly root: string,
-    private rg: string,
+    private rg: string | undefined,
     private file: string,
+    private log?: vscode.LogOutputChannel,
   ) {}
   /** Declarations, from disk at once when known; a fresh scan follows in the background. */
   load(): Promise<void> {
@@ -77,16 +78,23 @@ class DeclarationIndex {
         .catch(() => undefined);
       if (saved?.version === INDEX_VERSION) {
         this.byFile = new Map(saved.files);
-        void this.rescan();
+        void this.rescan().catch((e) => this.log?.warn(`Index of ${this.root}: ${errorMessage(e)}`));
       } else await this.rescan();
       this.loaded = true;
-    })();
+    })().catch((e) => {
+      // A failed scan is tried again on the next lookup instead of being kept forever.
+      this.ready = undefined;
+      this.log?.error(`Could not index ${this.root}: ${errorMessage(e)}`);
+      throw e;
+    });
     return this.ready;
   }
   private async rescan() {
     this.building = true;
     try {
-      const all = await scanDeclarations(this.rg, this.root);
+      // Without ripgrep each lookup searches with Git instead.
+      const all = this.rg ? await scanDeclarations(this.rg, this.root) : [];
+      this.log?.info(`Indexed ${all.length} declarations in ${this.root}`);
       const next = new Map<string, Declaration[]>();
       for (const d of all) {
         let list = next.get(d.path);
@@ -113,7 +121,7 @@ class DeclarationIndex {
     const files = [...this.dirty];
     this.dirty.clear();
     if (files.length) {
-      const found = await scanDeclarations(this.rg, this.root, undefined, files).catch(() => []);
+      const found = this.rg ? await scanDeclarations(this.rg, this.root, undefined, files).catch(() => []) : [];
       for (const f of files) this.byFile.delete(f);
       for (const d of found) {
         const list = this.byFile.get(d.path) ?? [];
@@ -156,11 +164,13 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
   private fileLists = new Map<string, Promise<string[]>>();
   private subs: vscode.Disposable[] = [];
   private rg = ripgrep(vscode.env.appRoot);
+  private log = vscode.window.createOutputChannel("Changes Workbench Navigation", { log: true });
   private libs?: Libraries;
   private sdk?: string;
   private sdkOffered = false;
 
   constructor(private context: vscode.ExtensionContext) {
+    this.log.info(this.rg ? `ripgrep: ${this.rg}` : "ripgrep not found: searching with git grep");
     const watcher = vscode.workspace.createFileSystemWatcher("**/*");
     const changed = (removed: boolean) => (uri: vscode.Uri) => {
       const folder = this.folderOf(uri.fsPath);
@@ -182,6 +192,7 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
     watcher.onDidDelete(changed(true));
     this.subs.push(
       watcher,
+      this.log,
       vscode.workspace.registerTextDocumentContentProvider(LIB_SCHEME, {
         provideTextDocumentContent: (uri) => this.libraries().read(uri.query, uri.path.split("/").slice(2).join("/")),
       }),
@@ -225,7 +236,7 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
     let index = this.indexes.get(folder);
     if (!index) {
       const id = createHash("sha1").update(folder).digest("hex").slice(0, 16);
-      index = new DeclarationIndex(folder, this.rg, path.join(this.context.globalStorageUri.fsPath, "index", `${id}.json`));
+      index = new DeclarationIndex(folder, this.rg, path.join(this.context.globalStorageUri.fsPath, "index", `${id}.json`), this.log);
       this.indexes.set(folder, index);
     }
     return index;
@@ -248,7 +259,7 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
     try {
       return { folder, nav: await this.navigator(folder).resolve(rel, doc.getText(), pos.line, pos.character, abort.signal) };
     } catch (e) {
-      if (!token.isCancellationRequested && !/Cancelled/.test(errorMessage(e))) console.warn("Navigation:", e);
+      if (!token.isCancellationRequested && !/Cancelled/.test(errorMessage(e))) this.log.warn(`Go to declaration in ${rel}: ${errorMessage(e)}`);
     }
   }
   /** The declaration's name as a range: ⌘-click on it then shows its usages, as in Android Studio. */
@@ -386,20 +397,18 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
     const word = doc.getText(range);
     const abort = new AbortController();
     token.onCancellationRequested(() => abort.abort());
-    const out = await run(
-      this.rg,
-      ["--json", "-w", "-F", "--no-messages", "-g", "*.kt", "-g", "*.kts", "-g", "*.java", "-e", word, "./"],
-      folder,
-      { signal: abort.signal, timeout: 20000, maxBytes: 64 * 1024 * 1024 },
-    ).catch(() => Buffer.alloc(0));
+    const matches = await this.wordMatches(word, folder, abort.signal).catch((e) => {
+      if (!token.isCancellationRequested) {
+        this.log.error(`Find Usages of ${word} in ${folder}: ${errorMessage(e)}`);
+        void vscode.window.showWarningMessage(`Find Usages of ${word} could not search the project: ${errorMessage(e)}`, "Show Log").then((c) => c && this.log.show());
+      }
+      return [];
+    });
     const result: vscode.Location[] = [];
-    for (const line of out.toString().split("\n")) {
-      if (!line.startsWith('{"type":"match"')) continue;
-      const data = JSON.parse(line).data;
-      const text: string = data.lines?.text ?? "";
-      const uri = vscode.Uri.file(path.join(folder, data.path.text));
-      for (const m of data.submatches as { start: number }[]) {
-        const col = Buffer.from(text).subarray(0, m.start).toString().length;
+    for (const { file, line: lineNumber, text, columns } of matches) {
+      const data = { line_number: lineNumber };
+      const uri = vscode.Uri.file(path.join(folder, file));
+      for (const col of columns) {
         // Usages in code only, as Android Studio lists them: not in comments or strings.
         if (inCommentOrString(text, col)) continue;
         // The declaration itself is where the search started, not a usage.
@@ -409,6 +418,48 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
       if (result.length > 2000) break;
     }
     return result;
+  }
+  /**
+   * Whole-word matches of `word` in Kotlin and Java files: ripgrep, else `git grep`. A folder that
+   * cannot be read does not lose the matches found elsewhere.
+   */
+  private async wordMatches(word: string, folder: string, signal: AbortSignal) {
+    const found: { file: string; line: number; text: string; columns: number[] }[] = [];
+    if (this.rg) {
+      const out = await run(
+        this.rg,
+        ["--json", "-w", "-F", "-g", "*.kt", "-g", "*.kts", "-g", "*.java", "-e", word, "./"],
+        folder,
+        { signal, timeout: 60000, maxBytes: 128 * 1024 * 1024, okCodes: RG_OK },
+      );
+      for (const line of out.toString().split("\n")) {
+        if (!line.startsWith('{"type":"match"')) continue;
+        const data = JSON.parse(line).data;
+        const text: string = data.lines?.text ?? "";
+        found.push({
+          file: (data.path?.text ?? "").replace(/^\.\//, ""),
+          line: data.line_number,
+          text,
+          columns: (data.submatches as { start: number }[]).map((m) => Buffer.from(text).subarray(0, m.start).toString().length),
+        });
+      }
+      return found;
+    }
+    const out = await run(
+      "git",
+      ["grep", "-n", "-z", "-w", "-F", "--untracked", "-e", word, "--", "*.kt", "*.kts", "*.java"],
+      folder,
+      { signal, timeout: 60000, maxBytes: 128 * 1024 * 1024, okCodes: [0, 1] },
+    );
+    const escaped = word.replace(/[$]/g, "\\$");
+    const whole = new RegExp(`(?<![\\w$])${escaped}(?![\\w$])`, "g");
+    for (const record of out.toString().split("\n")) {
+      const [file, line, ...rest] = record.split("\0");
+      if (!file || !line) continue;
+      const text = rest.join("\0");
+      found.push({ file, line: Number(line), text, columns: [...text.matchAll(whole)].map((m) => m.index!) });
+    }
+    return found;
   }
   async provideWorkspaceSymbols(query: string, token: vscode.CancellationToken) {
     if (!query) return [];
@@ -435,7 +486,10 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
   private files(folder: string) {
     let list = this.fileLists.get(folder);
     if (!list) {
-      list = run(this.rg, ["--files", "--null", "--no-messages"], folder, { timeout: 60000, maxBytes: 256 * 1024 * 1024 })
+      list = (this.rg
+        ? run(this.rg, ["--files", "--null", "--no-messages"], folder, { timeout: 120000, maxBytes: 256 * 1024 * 1024, okCodes: RG_OK })
+        : run("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], folder, { timeout: 120000, maxBytes: 256 * 1024 * 1024 })
+      )
         .then((b) => b.toString().split("\0").filter(Boolean).map((f) => posix(f).replace(/^\.\//, "")))
         .catch(() => []);
       this.fileLists.set(folder, list);

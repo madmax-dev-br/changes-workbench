@@ -2,7 +2,7 @@
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
   "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
-  "version": "2.2.5",
+  "version": "2.2.6",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -1401,6 +1401,16 @@
           "type": "boolean",
           "default": true,
           "description": "Use IntelliJ shortcuts for review, run, navigation and editing."
+        },
+        "changesWorkbench.run.shell": {
+          "type": "string",
+          "default": "/bin/zsh",
+          "markdownDescription": "Shell that runs the run configurations, Gradle and Maven, and shell-script configurations without an interpreter of their own (macOS and Linux). Examples: `/bin/zsh`, `/bin/bash`; the commands are POSIX, so fish is not supported. When the file does not exist, zsh, then bash, then sh."
+        },
+        "changesWorkbench.run.loginShell": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start `#changesWorkbench.run.shell#` as a login shell (`-l`), so runs get the PATH, `JAVA_HOME` and `ANDROID_HOME` set in your profile (`~/.zprofile`, `~/.zshenv`)."
         },
         "changesWorkbench.maven.home": {
           "type": "string",

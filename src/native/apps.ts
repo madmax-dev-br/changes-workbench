@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -158,6 +159,21 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     }
     this.updateStatus();
   }
+  /**
+   * The shell that runs configurations (`changesWorkbench.run.shell`, zsh by default), as a login
+   * shell so it has the PATH, JAVA_HOME and ANDROID_HOME of the user's profile.
+   */
+  private shell(): { executable: string; args: string[] } {
+    if (win) return { executable: "cmd.exe", args: ["/d", "/s", "/c"] };
+    const settings = vscode.workspace.getConfiguration("changesWorkbench.run");
+    const chosen = settings.get<string>("shell")?.trim() || "/bin/zsh";
+    const executable = [chosen, "/bin/zsh", "/bin/bash", "/bin/sh"].find((s) => existsSync(s)) ?? "/bin/sh";
+    return { executable, args: settings.get<boolean>("loginShell", true) ? ["-l", "-c"] : ["-c"] };
+  }
+  /** zsh fails on a `*` or `?` that matches no file; sh, which the commands are written for, passes it on. */
+  private forShell(command: string, executable: string) {
+    return /zsh$/.test(executable) ? `setopt NO_NOMATCH; ${command}` : command;
+  }
   private get initScript() {
     return path.join(this.context.globalStorageUri.fsPath, "changes-workbench-run.gradle");
   }
@@ -168,7 +184,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (!job) {
       const settings = vscode.workspace.getConfiguration();
       const mavenHome = settings.get<string>("changesWorkbench.maven.home") || settings.get<string>("maven.executable.path") || undefined;
-      job = loadRuns(root, this.initScript, { home: mavenHome })
+      job = loadRuns(root, this.initScript, { home: mavenHome }, this.shell().executable)
         .then(async (runs) => {
           this.configs.set(root, runs);
           await this.context.workspaceState.update(`apps:${root}`, runs);
@@ -469,7 +485,8 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (job) return job;
     job = Promise.resolve(vscode.window
       .withProgress({ location: vscode.ProgressLocation.Window, title: `Reading build variants of ${run.name}` }, async () => {
-        const out = (await exec(win ? "cmd.exe" : "/bin/sh", win ? ["/d", "/s", "/c", command!] : ["-c", command!], run.cwd, {
+        const sh = this.shell();
+        const out = (await exec(sh.executable, [...sh.args, this.forShell(command!, sh.executable)], run.cwd, {
           env: run.env,
           timeout: 15 * 60_000,
         })).toString();
@@ -626,9 +643,10 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (p.steps.some((s) => s.command.includes(this.initScript))) await this.writeInitScript();
     for (const s of p.steps) Object.assign(s.env, env);
     await this.terminate(`${root}\0${name}`);
-    const execution = new vscode.ShellExecution(win ? windowsScript(p) : script(p), {
+    const sh = this.shell();
+    const execution = new vscode.ShellExecution(win ? windowsScript(p) : this.forShell(script(p), sh.executable), {
       cwd: root,
-      ...(win ? {} : { executable: "/bin/sh", shellArgs: ["-c"] }),
+      ...(win ? {} : { executable: sh.executable, shellArgs: sh.args }),
     });
     const task = new vscode.Task(
       { type: "changesWorkbench", name, root },

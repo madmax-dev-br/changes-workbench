@@ -1,11 +1,14 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { run } from "./process";
+import { RG_OK, run } from "./process";
 import type { SearchHit, SearchResult, TextQuery } from "../shared";
 
-/** The ripgrep that ships with VS Code and Cursor, else `rg` on PATH. */
-export function ripgrep(appRoot: string) {
+/**
+ * The ripgrep that ships with VS Code and Cursor, else `rg` on PATH or from Homebrew; undefined
+ * when there is none, so the callers use Git instead.
+ */
+export function ripgrep(appRoot: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const exe = process.platform === "win32" ? "rg.exe" : "rg";
   const platform = `${process.platform}-${process.arch}`;
   for (const dir of ["node_modules", "node_modules.asar.unpacked"])
@@ -18,7 +21,8 @@ export function ripgrep(appRoot: string) {
       const file = path.join(appRoot, dir, bin, exe);
       if (existsSync(file)) return file;
     }
-  return "rg";
+  const dirs = [...(env.PATH ?? "").split(path.delimiter), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+  return dirs.map((d) => d && path.join(d, exe)).find((f) => f && existsSync(f));
 }
 
 const word = (text: string, i: number) =>
@@ -220,12 +224,9 @@ export async function scanDeclarations(
       ...paths,
     ],
     root,
-    { signal, timeout: 120000, maxBytes: 512 * 1024 * 1024 },
-  ).catch((e: Error) => {
-    // Exit code 1 only means nothing matched.
-    if (/exited 1$/.test(e.message)) return Buffer.alloc(0);
-    throw e;
-  });
+    // An unreadable folder somewhere must not lose the declarations of every other one.
+    { signal, timeout: 300000, maxBytes: 512 * 1024 * 1024, okCodes: RG_OK },
+  );
   const result: Declaration[] = [];
   for (const record of out.toString().split("\n")) {
     const d = parseDeclaration(record);

@@ -509,3 +509,28 @@ test("Gradle sync generates the sources of each Android app's variant, like Andr
   ]);
   assert.equal(gradleSync([gradleModule("lib")], () => undefined, none)[0].command, "gradle help");
 });
+
+test("finds .run files in every module and matches Android modules by their Gradle path", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "changes-module-runs-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const write = async (file: string, text: string) => {
+    await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await fs.writeFile(path.join(dir, file), text);
+  };
+  const android = (name: string, module: string) =>
+    `<component name="ProjectRunConfigurationManager"><configuration name="${name}" type="AndroidRunConfigurationType"><module name="${module}" /><option name="MODE" value="default_activity" /></configuration></component>`;
+  await write("mobile/settings.gradle.kts", 'rootProject.name = "Mobile"\ninclude(":app", ":feature:pay")\n');
+  await write("mobile/gradlew", "#!/bin/sh\n");
+  await write("mobile/app/build.gradle.kts", 'plugins { id("com.android.application") }\nandroid { defaultConfig { applicationId = "dev.app" } }\n');
+  await write("mobile/feature/pay/build.gradle.kts", 'plugins { id("com.android.application") }\nandroid { defaultConfig { applicationId = "dev.pay" } }\n');
+  // IntelliJ named the project after its folder, not rootProject.name.
+  await write("mobile/app/.run/App Hmg.run.xml", android("App Hmg", "mobile-android.app.main"));
+  await write("mobile/feature/pay/.run/Pay.run.xml", android("Pay", "mobile-android.feature.pay.main"));
+  await write("mobile/app/build/.run/Ignored.run.xml", android("Ignored", "x"));
+  const runs = await loadRuns(dir, "/store/run.gradle");
+  const byName = Object.fromEntries(runs.map((r) => [r.name, r]));
+  assert.deepEqual(Object.keys(byName).sort(), ["App Hmg", "Pay"]);
+  assert.equal(byName["App Hmg"].command, "./gradlew :app:installDebug && adb shell monkey --pct-syskeys 0 -p dev.app -c android.intent.category.LAUNCHER 1".replace("adb", byName["App Hmg"].android!.adb!));
+  assert.equal(byName["App Hmg"].cwd, path.join(dir, "mobile"));
+  assert.match(byName.Pay.command!, /^\.\/gradlew :feature:pay:installDebug /);
+});

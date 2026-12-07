@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.6
+
+- **Find Usages, ⌘-click and Go to Declaration search the whole project again.** One folder ripgrep could not read (a root-owned build folder, a protected or network folder, a file deleted mid-search) made every search come back empty at once. The matches found everywhere else are now kept.
+- Without ripgrep, Find Usages, Go to Declaration and Search Everywhere search with `git grep` and `git ls-files` instead of finding nothing.
+- A failed or timed-out project index is built again on the next lookup instead of staying empty until a reload. The searches also have more time on large projects.
+- When a search fails, a warning says why. **Changes Workbench Navigation** in the Output panel logs which ripgrep is used, the index size and every error.
+- Run configurations are read from `.run` folders in every module (`app/.run`, `feature/pay/.run`), not only at the root of the project and of each Gradle build.
+- Android run configurations find their module even when IntelliJ named the project differently from `rootProject.name` (the folder name, a rename): the Gradle path (`app`, `feature.pay`) decides.
+- Runs, Gradle and Maven use **zsh** by default instead of `sh`, as a login shell, so they get the PATH, `JAVA_HOME` and `ANDROID_HOME` of your profile. Choose another with `changesWorkbench.run.shell`, and turn off the login shell with `changesWorkbench.run.loginShell`. Shell-script configurations without an interpreter of their own use it too, instead of bash.
+
 ## 2.2.5
 
 - Android apps no longer use any task of the workbench: Run, Debug and Build run the configurations from `.run` (and Android Studio's) with the chosen build variant through the project's own tasks, `./gradlew :app:install<Variant>` and `assemble<Variant>`. This fixes "Task 'changesWorkbenchAndroidRun' not found" and "Task 'changesWorkbenchVariants' not found".

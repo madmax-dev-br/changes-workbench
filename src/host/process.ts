@@ -5,7 +5,14 @@ export interface RunOptions {
   timeout?: number;
   maxBytes?: number;
   env?: NodeJS.ProcessEnv;
+  /**
+   * Exit codes that still deliver the output. ripgrep exits 1 when nothing matched and 2 when it
+   * could not read some file or folder, after printing every match it found elsewhere.
+   */
+  okCodes?: number[];
 }
+/** ripgrep's exit codes that keep its results (see `okCodes`). */
+export const RG_OK = [0, 1, 2];
 export function run(
   command: string,
   args: string[],
@@ -54,7 +61,7 @@ export function run(
     });
     child.on("close", (code) =>
       finish(
-        code === 0
+        code === 0 || (code !== null && options.okCodes?.includes(code))
           ? undefined
           : new Error(
               Buffer.concat(errors).toString().trim() ||
