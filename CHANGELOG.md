@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.4
+
+- ⌘-click on a declaration's name (a class, function, property or enum entry) shows its usages, as Android Studio does. With a single usage it goes straight there.
+- **Find Usages** lists usages in code only. Mentions in comments and strings are left out, and so is the declaration the search started from.
+- ⌘-click now goes where it did nothing before:
+  - **Enum entries**: `Tab.HOME`, `when (status) { Status.ERROR -> … }`.
+  - **Names written with their package**: `com.shop.core.Mode.SAFE`, `kotlinx.coroutines.CancellationException`, `android.os.VibrationAttributes.Builder()`.
+  - **Library types nested in other types**, and their constants: `Build.VERSION.SDK_INT`, `Manifest.permission.CAMERA`, `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`, `AdRequest.Builder()`, `ActivityResultContracts.RequestPermission`, `Icons.Outlined`.
+  - **Java fields and constants** of libraries.
+  - **Classes in packages that many artifacts share**, such as `androidx.lifecycle.ViewModel`: the artifact that holds the class is found first, and only its sources are downloaded.
+  - **Java 17 classes** such as `WeakReference` (`non-sealed`).
+- **Libraries that publish no sources** (Google Play Services, closed SDKs) open as a decompiled class with its methods, fields and nested classes, as Android Studio shows them. This needs `javap` from a JDK or from Android Studio.
+
 ## 2.2.3
 
 - Android apps run the project's own Gradle tasks, as Android Studio does: `./gradlew :app:installFreeDebug`, then adb launches the variant's application ID (or the configuration's activity). The workbench's helper task is only used to read the build variants.

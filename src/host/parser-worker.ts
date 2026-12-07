@@ -39,6 +39,7 @@ async function parse(file: string, source: string): Promise<ParsedFile> {
     "class_parameter",
     "formal_parameter",
     "enum_constant",
+    "enum_entry",
     "record_declaration",
   ]);
   const scopes = new Set([

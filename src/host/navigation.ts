@@ -88,6 +88,30 @@ export function enclosingCall(text: string, offset: number) {
     } else if ((c === "{" || c === "}" || c === ";") && depth === 0) return;
   }
 }
+interface StaticChain {
+  /** The package written before the type, or the whole chain when it has no type. */
+  pkg?: string;
+  type?: string;
+  /** Types nested in `type`, outermost first (`Build.VERSION`: ["VERSION"]). */
+  nested: string[];
+}
+/**
+ * A receiver that names a type rather than a value: `Build.VERSION`, `MeasurePhase`,
+ * `android.os.Build`, or a bare package such as `com.shop.core`. Undefined for values (`cart`,
+ * `list.first()`), told apart by `isValue` for the first name.
+ */
+export function staticChain(receiver: string, isValue: (name: string) => boolean, roots?: Set<string>): StaticChain | undefined {
+  const m = /(?:^|[^\w$.\])?!])\s*((?:[A-Za-z_][\w$]*\s*\.\s*)*[A-Za-z_][\w$]*)$/.exec(receiver);
+  if (!m) return;
+  const parts = m[1].split(/\s*\.\s*/);
+  if (["this", "super", "it"].includes(parts[0]) || isValue(parts[0])) return;
+  const k = parts.findIndex((p) => /^[A-Z]/.test(p));
+  if (k < 0) return parts.length > 1 && (!roots || roots.has(parts[0])) ? { pkg: parts.join("."), nested: [] } : undefined;
+  if (k > 0 && roots && !roots.has(parts[0])) return;
+  // A lowercase name after the type is a nested type only when it is not a member: `Manifest.permission`.
+  const pkg = k > 0 ? parts.slice(0, k).join(".") : undefined;
+  return { pkg, type: parts[k], nested: parts.slice(k + 1) };
+}
 export interface IndexedDeclaration {
   path: string;
   type: boolean;
@@ -422,11 +446,32 @@ export class Navigator {
       .sort((a, b) => b.line - a.line)[0];
     // `calc.total()`: the receiver's type, then the member in that class or its supertypes.
     let receiverType: string | undefined;
+    let statics: StaticChain | undefined;
+    const java = file.endsWith(".java");
     if (memberAccess) {
       const receiver = selected
         .slice(0, col - left.length)
         .replace(/\s*(?:\?\.|!!\.|\.)\s*$/, "");
-      receiverType = await this.typeOf(receiver, parsed, offset, line, new Set(), signal);
+      const roots = new Set([
+        ...["java", "javax", "kotlin", "kotlinx", "android", "androidx", "com", "org", "net", "io", "dev", "br", "me"],
+        ...[parsed.packageName, ...parsed.imports.map((i) => i.path)].map((p) => p.split(".")[0]).filter(Boolean),
+      ]);
+      statics = staticChain(
+        receiver,
+        (name) => parsed.symbols.some((s) => s.name === name && offset >= s.scopeStart && offset <= s.scopeEnd && !TYPE_KINDS.includes(s.kind)),
+        roots,
+      );
+      // `com.shop.core.Cart` or `kotlin.math.max`: a name qualified with its package.
+      if (statics && !statics.type) {
+        const pkg = statics.pkg!;
+        const inPackage = await this.inPackage(word, pkg, signal);
+        if (inPackage.length) return found(inPackage, true);
+        return { ...none(`${pkg}.${word} is in a library.`), library: { name: word, packages: [pkg] } };
+      }
+      receiverType =
+        statics && !statics.nested.length
+          ? statics.type
+          : ((await this.typeOf(receiver, parsed, offset, line, new Set(), signal)) ?? statics?.nested.at(-1));
       if (receiverType) {
         const members = await this.memberOf(receiverType, word, parsed, signal);
         if (members.length) return found(members, true);
@@ -520,16 +565,19 @@ export class Navigator {
         if (signal?.aborted) throw e;
       }
     }
-    const java = file.endsWith(".java");
     const library = this.librarySearch(word, parsed, java);
     if (memberAccess) {
       if (extensions.length) return found(extensions, true);
       // The member of a library type (Activity, JSONObject…), or an extension from a library.
-      const query: LibraryQuery = {
-        name: word,
-        packages: library.packages,
-        owner: receiverType ? this.librarySearch(receiverType, parsed, java) : undefined,
-      };
+      // `Build.VERSION.SDK_INT`: VERSION is a type nested in android.os.Build.
+      let owner = receiverType ? this.librarySearch(receiverType, parsed, java) : undefined;
+      if (statics?.type) {
+        const base = statics.pkg ? [statics.pkg] : this.librarySearch(statics.type, parsed, java).packages;
+        owner = statics.nested.length
+          ? { name: statics.nested.at(-1)!, packages: base.map((b) => [b, statics!.type, ...statics!.nested.slice(0, -1)].join(".")) }
+          : { name: statics.type, packages: base };
+      }
+      const query: LibraryQuery = { name: word, packages: library.packages, owner };
       if (receiverType) return { ...none(`${receiverType}.${word} is in a library.`), library: query };
       const members = definitions.filter((s) => !TYPE_KINDS.includes(s.kind));
       return members.length && members.length <= 3
@@ -548,6 +596,22 @@ export class Navigator {
           ...none(topLevel.length ? "Declarations with this name are in other packages and not imported." : undefined),
           library,
         };
+  }
+  /** Top-level declarations named `word` in package `pkg` of this project. */
+  private async inPackage(word: string, pkg: string, signal?: AbortSignal) {
+    const indexed = await this.declarations?.(word);
+    const files = indexed
+      ? [...new Set(indexed.map((d) => d.path))]
+      : (await this.listFiles()).filter((f) => path.basename(f).replace(/\.(kt|kts|java)$/, "") === word);
+    const out: SymbolInfo[] = [];
+    for (const f of files.slice(0, 24)) {
+      const parsed = await this.parseFile(f, signal).catch(() => undefined);
+      if (parsed?.packageName !== pkg) continue;
+      for (const s of parsed.symbols)
+        if (s.name === word && !LOCAL_KINDS.includes(s.kind) && !parsed.symbols.some((c) => TYPE_KINDS.includes(c.kind) && c !== s && s.start > c.start && s.line <= c.endLine))
+          out.push(s);
+    }
+    return out;
   }
   /** Where a name the project does not declare may come from: its import, `.*` imports, defaults. */
   private librarySearch(name: string, parsed: ParsedFile, java: boolean) {

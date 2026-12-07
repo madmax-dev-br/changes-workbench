@@ -303,3 +303,56 @@ test("a named argument goes to the parameter, of project and library functions",
   const lib = await at(10, "text");
   assert.deepEqual(lib.library, { name: "Text", packages: ["androidx.compose.material3"], parameter: "text" });
 });
+test("enum entries, nested types and names qualified with their package navigate", async (t) => {
+  const { root, nav } = await setup();
+  t.after(async () => {
+    nav.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const files: Record<string, string> = {
+    "app/Tab.kt": "package shop.app\n\nenum class Tab { HOME, CART }\n",
+    "app/Phase.kt": "package shop.app\n\nsealed interface Phase {\n    data object Idle : Phase\n    data class Paying(val total: Int) : Phase\n}\n",
+    "core/Mode.kt": "package shop.core\n\nenum class Mode {\n    FAST,\n    SAFE,\n}\n",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, f)), { recursive: true });
+    await fs.writeFile(path.join(root, f), text);
+  }
+  const index: Record<string, { path: string; type: boolean }[]> = {
+    Tab: [{ path: "app/Tab.kt", type: true }],
+    Phase: [{ path: "app/Phase.kt", type: true }],
+    Mode: [{ path: "core/Mode.kt", type: true }],
+  };
+  nav.declarations = async (name) => index[name] ?? [];
+  const source = [
+    "package shop.app",
+    "",
+    "import android.os.Build",
+    "import com.ads.AdRequest",
+    "",
+    "fun screen(tab: Tab) {",
+    "    if (tab == Tab.CART) println(Phase.Idle)",
+    "    val m = shop.core.Mode.SAFE",
+    "    val sdk = Build.VERSION.SDK_INT",
+    "    val req = AdRequest.Builder()",
+    "    try {} catch (e: kotlinx.coroutines.CancellationException) {}",
+    "    val p = android.Manifest.permission.CAMERA",
+    "}",
+  ].join("\n");
+  const lines = source.split("\n");
+  const at = (line: number, word: string) => nav.resolve("app/Screen.kt", source, line, lines[line].indexOf(word) + 1);
+  const where = async (line: number, word: string) => (await at(line, word)).candidates.map((c) => `${c.path}:${c.line}`);
+  assert.deepEqual(await where(6, "CART"), ["app/Tab.kt:2"]);
+  assert.deepEqual(await where(6, "Idle"), ["app/Phase.kt:3"]);
+  assert.deepEqual(await where(7, "Mode"), ["core/Mode.kt:2"]);
+  assert.deepEqual(await where(7, "SAFE"), ["core/Mode.kt:4"]);
+  // Library types reached through the types they are nested in.
+  assert.deepEqual((await at(8, "SDK_INT")).library?.owner, { name: "VERSION", packages: ["android.os.Build"] });
+  assert.deepEqual((await at(9, "Builder")).library?.owner, { name: "AdRequest", packages: ["com.ads"] });
+  assert.deepEqual((await at(10, "CancellationException")).library, { name: "CancellationException", packages: ["kotlinx.coroutines"] });
+  assert.deepEqual((await at(11, "CAMERA")).library?.owner, { name: "permission", packages: ["android.Manifest"] });
+  // An enum entry's own name is its declaration.
+  const tab = files["app/Tab.kt"];
+  const self = await nav.resolve("app/Tab.kt", tab, 2, tab.split("\n")[2].indexOf("CART") + 1);
+  assert.equal(self.confidence, "local");
+});

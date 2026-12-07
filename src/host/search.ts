@@ -155,7 +155,7 @@ const annotations = String.raw`(?:@[\w.]+(?:\([^)]*\))?\s+)*`;
 /** Declarations at the start of a line, so mentions in comments and strings are skipped. */
 const declarationPatterns = [
   // Types: Kotlin, Java, Scala, TypeScript, Swift, Rust, C#, Python, Dart…
-  String.raw`^\s*${annotations}(?:(?:public|private|protected|internal|open|abstract|sealed|data|final|static|inner|enum|annotation|value|inline|export|default|partial|case|actual|expect|declare|readonly|pub(?:\([^)]*\))?)\s+)*(class|interface|object|enum|record|struct|protocol|trait|typealias|type|extension|mixin)\s+([A-Z]\w*)`,
+  String.raw`^\s*${annotations}(?:(?:public|private|protected|internal|open|abstract|sealed|non-sealed|strictfp|data|final|static|inner|enum|annotation|value|inline|export|default|partial|case|actual|expect|declare|readonly|pub(?:\([^)]*\))?)\s+)*(class|interface|object|enum|record|struct|protocol|trait|typealias|type|extension|mixin)\s+([A-Z]\w*)`,
   // Functions: Kotlin fun, JS function, Python def, Go func, Swift func, Rust fn.
   String.raw`^\s*${annotations}(?:(?:public|private|protected|internal|open|abstract|override|final|static|suspend|inline|operator|infix|tailrec|external|async|export|default|actual|expect|synchronized|native|pub(?:\([^)]*\))?)\s+)*(fun|function\*?|def|func|fn)\b\s*(?:<[^>]*>\s*)?(?:\([^)]*\)\s*)?(?:[\w.]+(?:<[^>]*>)?\??\.)?(\w+)\s*[(<]`,
   // Java and C# methods, which need at least one modifier to tell them from calls.
@@ -352,4 +352,32 @@ export function searchText(
       else finish();
     });
   });
+}
+
+/** Whether column `col` of a line is in a line comment, a block comment, a KDoc line or a string. */
+export function inCommentOrString(text: string, col: number) {
+  if (/^\s*(?:\*|\/\*)/.test(text) && !/\*\/.*\S/.test(text.slice(0, col))) return true;
+  let quote = "";
+  for (let i = 0; i < col; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      // `"$cart"`: a Kotlin template names a variable.
+      else if (quote === '"' && c === "$" && i + 1 === col) return false;
+      else if (quote === '"' && c === "$" && text[i + 1] === "{") {
+        // Kotlin's `"${expr}"`: code inside the template.
+        const close = text.indexOf("}", i);
+        if (close < 0 || close >= col) return false;
+        i = close;
+      }
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "/" && text[i + 1] === "/") return true;
+    else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end < 0 || end + 2 > col) return true;
+      i = end + 1;
+    }
+  }
+  return Boolean(quote);
 }

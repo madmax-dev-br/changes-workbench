@@ -42,7 +42,7 @@ git(fixture, "commit", "-m", "add app", "-m", "Body line");
 await fs.writeFile(path.join(fixture, "src/App.kt"), "fun main() = println(2)\n");
 await fs.mkdir(path.join(fixture, "src/shop"), { recursive: true });
 await fs.writeFile(path.join(fixture, "src/shop/PriceCalculator.kt"), "package shop\n\n/** Adds tax. */\nclass PriceCalculator {\n    fun total(value: Double): Double = value * 1.1\n}\n");
-await fs.writeFile(path.join(fixture, "src/Checkout.kt"), "import shop.PriceCalculator\n\nfun checkout() {\n    val calc = PriceCalculator()\n    println(calc.total(2.0))\n}\n");
+await fs.writeFile(path.join(fixture, "src/Checkout.kt"), "import shop.PriceCalculator\n\nfun checkout() {\n    val calc = PriceCalculator()\n    println(calc.total(2.0))\n}\n// PriceCalculator in a comment is not a usage.\n");
 await fs.writeFile(path.join(fixture, "libs/core/Core.kt"), "object Core { val x = 1 }\n");
 // A fake adb with one phone: its device list, logcat and processes.
 const device = "R58M123\tdevice product:x model:Galaxy_S10 device:x transport_id:1\n";

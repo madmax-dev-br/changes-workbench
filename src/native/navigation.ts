@@ -9,7 +9,7 @@ import { findAdb } from "../host/debug";
 import { Libraries, declarationIn, declarationSnippet, queryFromSource, type LibraryHit } from "../host/libraries";
 import { Navigator } from "../host/navigation";
 import { run } from "../host/process";
-import { rank, ripgrep, scanDeclarations, sources, type Declaration } from "../host/search";
+import { inCommentOrString, rank, ripgrep, scanDeclarations, sources, type Declaration } from "../host/search";
 import type { LibraryQuery, SymbolInfo } from "../shared";
 import { debounce, errorMessage, posix, safe } from "./util";
 
@@ -35,7 +35,19 @@ function findJdk() {
   } else homes.push("/opt/android-studio/jbr", path.join(process.env.ProgramFiles ?? "", "Android", "Android Studio", "jbr"));
   return homes.find((h) => h && existsSync(path.join(h, "lib", "src.zip")));
 }
-const INDEX_VERSION = 2;
+/** javap from a JDK or Android Studio's runtime, for libraries without sources. */
+function findJavap() {
+  const exe = process.platform === "win32" ? "javap.exe" : "javap";
+  const homes = [process.env.JAVA_HOME];
+  if (process.platform === "darwin") {
+    try {
+      homes.push(execFileSync("/usr/libexec/java_home", { encoding: "utf8", timeout: 3000 }).trim());
+    } catch {}
+    homes.push("/Applications/Android Studio.app/Contents/jbr/Contents/Home");
+  } else homes.push("/opt/android-studio/jbr", path.join(process.env.ProgramFiles ?? "", "Android", "Android Studio", "jbr"));
+  return homes.map((h) => h && path.join(h, "bin", exe)).find((f) => f && existsSync(f));
+}
+const INDEX_VERSION = 3;
 
 /**
  * Classes and functions of one folder, read with one ripgrep pass the first time they are asked
@@ -239,8 +251,9 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
       if (!token.isCancellationRequested && !/Cancelled/.test(errorMessage(e))) console.warn("Navigation:", e);
     }
   }
+  /** The declaration's name as a range: ⌘-click on it then shows its usages, as in Android Studio. */
   private location(folder: string, s: SymbolInfo) {
-    return new vscode.Location(vscode.Uri.file(path.resolve(folder, s.path)), new vscode.Position(s.line, s.column));
+    return new vscode.Location(vscode.Uri.file(path.resolve(folder, s.path)), new vscode.Range(s.line, s.column, s.line, s.column + s.name.length));
   }
   async provideDefinition(doc: vscode.TextDocument, pos: vscode.Position, token: vscode.CancellationToken) {
     if (this.outsideProject(doc)) {
@@ -268,6 +281,7 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
         gradleHome: process.env.GRADLE_USER_HOME ?? path.join(os.homedir(), ".gradle"),
         sdk: this.sdk,
         jdk: findJdk(),
+        javap: findJavap(),
         download: () => vscode.workspace.getConfiguration("changesWorkbench").get("navigation.downloadSources", true),
         fetch: async (url) => {
           const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
@@ -359,7 +373,12 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
     return new vscode.Hover(md);
   }
   /** Find Usages: whole-word matches in Kotlin and Java files (comments and strings included). */
-  async provideReferences(doc: vscode.TextDocument, pos: vscode.Position, _c: vscode.ReferenceContext, token: vscode.CancellationToken) {
+  private async isDeclaration(doc: vscode.TextDocument, pos: vscode.Position, token: vscode.CancellationToken) {
+    const r = await this.resolve(doc, pos, token);
+    const s = r?.nav.candidates[0];
+    return r?.nav.confidence === "local" && s?.line === pos.line && s.column === pos.character && path.resolve(r.folder, s.path) === doc.uri.fsPath;
+  }
+  async provideReferences(doc: vscode.TextDocument, pos: vscode.Position, _context: vscode.ReferenceContext, token: vscode.CancellationToken) {
     if (!this.enabled(doc.languageId)) return;
     const folder = this.folderOf(doc.uri.fsPath);
     const range = doc.getWordRangeAtPosition(pos, /[\w$]+/);
@@ -381,6 +400,10 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
       const uri = vscode.Uri.file(path.join(folder, data.path.text));
       for (const m of data.submatches as { start: number }[]) {
         const col = Buffer.from(text).subarray(0, m.start).toString().length;
+        // Usages in code only, as Android Studio lists them: not in comments or strings.
+        if (inCommentOrString(text, col)) continue;
+        // The declaration itself is where the search started, not a usage.
+        if (uri.fsPath === doc.uri.fsPath && data.line_number - 1 === range.start.line && col === range.start.character && (await this.isDeclaration(doc, range.start, token))) continue;
         result.push(new vscode.Location(uri, new vscode.Range(data.line_number - 1, col, data.line_number - 1, col + word.length)));
       }
       if (result.length > 2000) break;

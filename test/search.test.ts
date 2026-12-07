@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  inCommentOrString,
   matchScore,
   parseDeclaration,
   rank,
@@ -169,3 +170,21 @@ test(
     );
   },
 );
+
+test("tells code from comments and strings, as Find Usages needs", () => {
+  const at = (line: string, word: string, nth = 0) => {
+    let i = -1;
+    for (let k = 0; k <= nth; k++) i = line.indexOf(word, i + 1);
+    return inCommentOrString(line, i);
+  };
+  assert.equal(at("val cart = Cart() // Cart here", "Cart"), false);
+  assert.equal(at("val cart = Cart() // Cart here", "Cart", 1), true);
+  assert.equal(at('log("Cart is empty", cart)', "Cart"), true);
+  assert.equal(at('log("Cart is empty", cart)', "cart"), false);
+  assert.equal(at('println("total: ${cart.total}")', "cart"), false);
+  assert.equal(at('println("total: $cart")', "cart"), false);
+  assert.equal(at(" * Uses [Cart] to pay.", "Cart"), true);
+  assert.equal(at("f(/* Cart */ cart)", "Cart"), true);
+  assert.equal(at("f(/* Cart */ cart)", "cart"), false);
+  assert.equal(at("val c = 'C'; Cart()", "Cart"), false);
+});

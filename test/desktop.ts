@@ -187,7 +187,19 @@ export async function run() {
     const text = hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
     assert.match(text, /class PriceCalculator/);
     const refs = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeReferenceProvider", uri, new vscode.Position(3, 17));
-    assert.ok(refs.length >= 3, String(refs.length));
+    assert.equal(refs.length, 3, JSON.stringify(refs));
+    // ⌘-click on a declaration's name: the editor sees the cursor on the result and shows the
+    // usages instead (editor.gotoLocation.alternativeDefinitionCommand), as Android Studio does.
+    const declaration = vscode.Uri.file(path.join(root, "src/shop/PriceCalculator.kt"));
+    const own = new vscode.Position(3, 12);
+    const self = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeDefinitionProvider", declaration, own);
+    assert.ok(self.length === 1 && self[0].range.contains(own), JSON.stringify(self));
+    assert.equal(vscode.workspace.getConfiguration("editor.gotoLocation").get("alternativeDefinitionCommand"), "editor.action.goToReferences");
+    const usages = await vscode.commands.executeCommand<vscode.Location[]>("vscode.executeReferenceProvider", declaration, own);
+    assert.deepEqual(
+      usages.map((u) => `${path.basename(u.uri.fsPath)}:${u.range.start.line}`).sort(),
+      ["Checkout.kt:0", "Checkout.kt:3"],
+    );
     const symbols = await vscode.commands.executeCommand<vscode.SymbolInformation[]>("vscode.executeWorkspaceSymbolProvider", "PriCal");
     assert.equal(symbols[0]?.name, "PriceCalculator");
   });

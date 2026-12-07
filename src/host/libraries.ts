@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { execFile } from "node:child_process";
 import path from "node:path";
 import { Zip } from "./zip";
 import type { LibraryQuery } from "../shared";
@@ -48,7 +49,7 @@ export const JAVA_DEFAULTS = ["java.lang"];
 /** A type declared in a source text: `class Name`, `interface Name`, `object Name`… */
 const typePattern = (name: string) =>
   new RegExp(
-    String.raw`^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|open|abstract|sealed|data|final|static|inner|enum|annotation|value|inline|fun|expect|actual)\s+)*(?:class|interface|object|enum|record|@interface|typealias)\s+` +
+    String.raw`^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|open|abstract|sealed|non-sealed|strictfp|data|final|static|inner|enum|annotation|value|inline|fun|expect|actual)\s+)*(?:class|interface|object|enum|record|@interface|typealias)\s+` +
       escape(name) +
       String.raw`\b`,
     "m",
@@ -63,6 +64,17 @@ const memberPattern = (name: string) =>
       String.raw`\s*[(:=<\n{]|(?!return\b|new\b|throw\b|else\b|case\b)(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)*(?:<[^>\n]*>\s*)?\w[\w.\[\]<>?, \t]*?[ \t]` +
       escape(name) +
       String.raw`\s*\()`,
+    "gm",
+  );
+/** A Java field or constant, a Kotlin `const val`, or an enum constant: `RED,` `RED(1)`. */
+const fieldPattern = (name: string) =>
+  new RegExp(
+    String.raw`^[ \t]*(?:@[\w.]+(?:\([^)\n]*\))?\s+)*(?:(?:(?:public|protected|private|static|final|volatile|transient)\s+)+[\w.]+(?:<[^()=;\n]*>)?(?:\[\])*\s+` +
+      escape(name) +
+      String.raw`\s*[=;]` +
+      // Enum constants are capitalized; a lowercase name at the start of a line is an argument.
+      (/^[A-Z]/.test(name) ? "|" + escape(name) + String.raw`\s*(?:\([^)\n]*\)\s*)?(?:\{|,|;|$)` : "") +
+      ")",
     "gm",
   );
 const lineColumn = (text: string, index: number) => {
@@ -100,6 +112,8 @@ export class Libraries {
       gradleHome: string;
       sdk?: string;
       jdk?: string;
+      /** javap, to show classes of libraries without sources. */
+      javap?: string;
       download: () => boolean;
       fetch?: (url: string) => Promise<Buffer | undefined>;
     },
@@ -144,6 +158,12 @@ export class Libraries {
       (r): r is string => Boolean(r),
     );
     let missing: LibraryAnswer;
+    // `AdRequest.Builder`, `Icons.Outlined`: a type nested in the owner.
+    if (q.owner && /^[A-Z]/.test(q.name))
+      for (const pkg of q.owner.packages) {
+        const type = await this.typeSource(`${pkg}.${q.owner.name}`, q.name);
+        if (type?.kind === "type") return type.file.hit(type.index);
+      }
     for (const pkg of q.packages) {
       const type = await this.typeSource(pkg, q.name);
       if (type?.kind === "missing-sdk") missing ??= type;
@@ -167,7 +187,7 @@ export class Libraries {
       if (!type || type.kind === "missing-sdk") continue;
       const { file, index } = type;
       const body = file.text.slice(index);
-      const m = memberPattern(name).exec(body);
+      const m = memberPattern(name).exec(body) ?? fieldPattern(name).exec(body);
       // Only inside this type's body: a later type of the same file does not count.
       const next = /^(?:public\s+|internal\s+|private\s+)?(?:(?:abstract|open|sealed|data|final)\s+)*(?:class|interface|object)\s+\w+/m.exec(
         body.slice(1),
@@ -222,7 +242,11 @@ export class Libraries {
       if (!zip || !entry) return;
       return found(await this.zipFile(zip, archive, entry, "JDK"));
     }
-    for (const a of await this.artifactsFor(dir)) {
+    // The artifacts whose classes include this type; without one (a typealias), the first few.
+    const all = await this.artifactsFor(dir, Infinity);
+    const holding: Artifact[] = [];
+    for (const a of all) if ((await this.classes(a.file)).has(`${dir}/${name}.class`)) holding.push(a);
+    for (const a of holding.length ? holding : all.slice(0, 6)) {
       const archive = await this.sourcesJar(a);
       const zip = archive && (await this.zip(archive));
       if (!zip || !archive) continue;
@@ -241,6 +265,82 @@ export class Libraries {
         if (hit) return hit;
       }
     }
+    // No sources published (Play Services, closed SDKs): the class decompiled, as Android Studio shows it.
+    for (const a of holding) {
+      const stub = await this.decompiled(a, pkg, name).catch(() => undefined);
+      if (stub) {
+        const hit = found(stub);
+        if (hit) return hit;
+      }
+    }
+  }
+  private classLists = new Map<string, Promise<Set<string>>>();
+  /** The `.class` entries of a jar, or of an aar's classes.jar. */
+  private classes(file: string) {
+    let set = this.classLists.get(file);
+    if (!set) {
+      set = (async () => {
+        let zip = await Zip.open(file);
+        try {
+          if (file.endsWith(".aar")) {
+            const inner = zip.entries.has("classes.jar") ? await zip.read("classes.jar") : undefined;
+            await zip.close();
+            if (!inner) return new Set<string>();
+            zip = await Zip.fromBuffer(inner);
+          }
+          return new Set([...zip.entries.keys()].filter((e) => e.endsWith(".class")));
+        } finally {
+          await zip.close();
+        }
+      })().catch(() => new Set<string>());
+      this.classLists.set(file, set);
+      while (this.classLists.size > 400) this.classLists.delete(this.classLists.keys().next().value!);
+    }
+    return set;
+  }
+  /** A Java view of a class without sources, from `javap`, with its nested classes. */
+  private async decompiled(a: Artifact, pkg: string, name: string): Promise<SourceFile | undefined> {
+    const javap = this.options.javap ?? (this.options.jdk && path.join(this.options.jdk, "bin", process.platform === "win32" ? "javap.exe" : "javap"));
+    if (!javap) return;
+    const dir = pkg.replace(/\./g, "/");
+    const file = path.join(this.options.storage, "decompiled", a.group, `${a.artifact}-${a.version}`, dir, `${name}.java`);
+    const cached = await fs.readFile(file, "utf8").catch(() => undefined);
+    const source = (text: string): SourceFile => ({ text, hit: (i) => ({ kind: "file", file, ...lineColumn(text, i) }) });
+    if (cached !== undefined) return source(cached);
+    let jar = a.file;
+    if (a.file.endsWith(".aar")) {
+      jar = path.join(this.options.storage, "classes", a.group, `${a.artifact}-${a.version}.jar`);
+      if (!(await fs.stat(jar).catch(() => undefined))) {
+        const aar = await Zip.open(a.file);
+        try {
+          await fs.mkdir(path.dirname(jar), { recursive: true });
+          await fs.writeFile(jar, await aar.read("classes.jar"));
+        } finally {
+          await aar.close();
+        }
+      }
+    }
+    const nested = [...(await this.classes(a.file))]
+      .filter((e) => e.startsWith(`${dir}/${name}$`) && !/\$\d/.test(e))
+      .map((e) => e.slice(0, -6).replace(/\//g, "."));
+    const out = await new Promise<string>((resolve, reject) =>
+      execFile(javap, ["-protected", "-cp", jar, `${pkg}.${name}`, ...nested.slice(0, 60)], { maxBuffer: 16 * 1024 * 1024, timeout: 20000 }, (e, stdout) =>
+        e && !stdout ? reject(e) : resolve(stdout),
+      ),
+    );
+    if (!out.trim()) return;
+    const text = [
+      `// ${name}: decompiled from ${a.group}:${a.artifact}:${a.version} (the library publishes no sources).`,
+      `package ${pkg};`,
+      "",
+      out
+        .replace(/^Compiled from .*\n/gm, "")
+        // `class com.x.AdRequest$Builder` → `class Builder`, so the declarations can be found.
+        .replace(/\b(class|interface|enum|@interface)\s+(?:[\w$]+[.$])*(\w+)/g, "$1 $2"),
+    ].join("\n");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, text);
+    return source(text);
   }
   /**
    * A top-level function or property of package `pkg`, as Kotlin files declare them: public ones
@@ -332,6 +432,12 @@ export class Libraries {
     }
     return map;
   }
+  /** Closes the archives kept open. */
+  async close() {
+    const open = [...this.zips.values()];
+    this.zips.clear();
+    await Promise.all(open.map((z) => z.then((x) => x?.close()).catch(() => {})));
+  }
   zip(file: string) {
     let z = this.zips.get(file);
     if (!z) {
@@ -365,7 +471,7 @@ export class Libraries {
   }
 
   /** Gradle's jars and aars by the packages their classes are in; read once, kept on disk. */
-  private async artifactsFor(dir: string) {
+  private async artifactsFor(dir: string, limit = 12) {
     this.packages ??= this.indexPackages();
     const list = (await this.packages).get(dir) ?? [];
     // The newest version of each artifact.
@@ -375,7 +481,7 @@ export class Libraries {
       const old = best.get(key);
       if (!old || compareVersions(a.version, old.version) > 0) best.set(key, a);
     }
-    return [...best.values()].slice(0, 6);
+    return [...best.values()].slice(0, limit);
   }
   private async indexPackages() {
     const root = path.join(this.options.gradleHome, "caches", "modules-2", "files-2.1");
@@ -463,7 +569,7 @@ export class Libraries {
 export function declarationIn(text: string, word: string) {
   const type = typePattern(word).exec(text);
   if (type) return type.index + type[0].lastIndexOf(word);
-  const member = memberPattern(word).exec(text);
+  const member = memberPattern(word).exec(text) ?? fieldPattern(word).exec(text);
   if (member) return member.index + member[0].lastIndexOf(word);
 }
 /** A library query for a name used in a library source file, from that file's imports. */

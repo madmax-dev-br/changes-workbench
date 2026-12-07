@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { Libraries, declarationSnippet, queryFromSource } from "../src/host/libraries";
 import { Zip } from "../src/host/zip";
 
@@ -83,7 +85,7 @@ test("finds library declarations in Gradle's jars, downloads sources once, and r
   const sdk = path.join(base, "sdk");
   await put(path.join(sdk, "platforms/android-36/android.jar"), "");
   const make = () =>
-    new Libraries({
+    remember(new Libraries({
       storage: path.join(base, "storage"),
       gradleHome: path.join(base, "gradle"),
       sdk,
@@ -92,7 +94,10 @@ test("finds library declarations in Gradle's jars, downloads sources once, and r
         fetched.push(url);
         return url.startsWith("https://repo1.maven.org/") ? zip({ "com/demo/cards/Card.java": "package com.demo.cards;\n\npublic class Card {\n    public void flip() {}\n}\n" }) : undefined;
       },
-    });
+    }));
+  const remember = (l: Libraries) => (made.push(l), l);
+  const made: Libraries[] = [];
+  t.after(() => Promise.all(made.map((l) => l.close())));
   const libs = make();
   const at = (a: any) => (a?.kind === "zip" ? `${a.label}:${a.entry}:${a.line}` : a?.kind === "file" ? `${path.basename(a.file)}:${a.line}` : a?.kind);
   assert.equal(at(await libs.find({ name: "Button", packages: ["com.demo.ui"] })), "widgets-1.0:commonMain/com/demo/ui/Button.kt:7");
@@ -133,4 +138,68 @@ test("library sources resolve their own imports, and hovers show the declaration
   const { signature, doc } = declarationSnippet(text, 6);
   assert.equal(signature, "fun press(\n    times: Int,\n): Boolean");
   assert.equal(doc, "Presses it.\n`Button` first.");
+});
+
+test("nested types, constants, crowded packages, and classes without sources", async (t) => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "cw-libs-"));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const cache = path.join(base, "gradle/caches/modules-2/files-2.1");
+  const put = async (file: string, data: Buffer | string) => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, data);
+  };
+  const sdk = path.join(base, "sdk");
+  await put(
+    path.join(sdk, "sources/android-36/android/os/Build.java"),
+    "package android.os;\n\npublic class Build {\n    public static class VERSION {\n        public static final int SDK_INT = 36;\n    }\n}\n",
+  );
+  await put(path.join(sdk, "sources/android-36/android/Manifest.java"), "package android;\n\npublic final class Manifest {\n    public static final class permission {\n        public static final String CAMERA = \"android.permission.CAMERA\";\n    }\n}\n");
+  // Many artifacts share androidx.lifecycle; only one holds ViewModel.
+  for (let i = 0; i < 9; i++)
+    await put(path.join(cache, `androidx.lifecycle/lifecycle-a${i}/1.0/h/lifecycle-a${i}-1.0.jar`), zip({ [`androidx/lifecycle/Other${i}.class`]: "" }));
+  await put(path.join(cache, "androidx.lifecycle/lifecycle-viewmodel-android/2.9.0/h/lifecycle-viewmodel-android-2.9.0.aar"), zip({ "classes.jar": zip({ "androidx/lifecycle/ViewModel.class": "" }) }));
+  const fetched: string[] = [];
+  const libs = new Libraries({
+    storage: path.join(base, "storage"),
+    gradleHome: path.join(base, "gradle"),
+    sdk,
+    download: () => true,
+    fetch: async (url) => {
+      fetched.push(url);
+      return url.includes("lifecycle-viewmodel-android") && url.startsWith("https://dl.google.com/")
+        ? zip({ "androidx/lifecycle/ViewModel.android.kt": "package androidx.lifecycle\n\npublic actual abstract class ViewModel {\n    public actual open fun onCleared() {}\n}\n" })
+        : undefined;
+    },
+  });
+  t.after(() => libs.close());
+  const at = (a: any) => (a?.kind === "zip" ? `${a.label}:${a.entry}:${a.line}` : a?.kind === "file" ? `${path.basename(a.file)}:${a.line}` : a?.kind);
+  assert.equal(at(await libs.find({ name: "SDK_INT", packages: [], owner: { name: "VERSION", packages: ["android.os.Build"] } })), "Build.java:4");
+  assert.equal(at(await libs.find({ name: "CAMERA", packages: [], owner: { name: "permission", packages: ["android.Manifest"] } })), "Manifest.java:4");
+  assert.equal(at(await libs.find({ name: "VERSION", packages: ["kotlin"], owner: { name: "Build", packages: ["android.os"] } })), "Build.java:3");
+  assert.equal(at(await libs.find({ name: "ViewModel", packages: ["androidx.lifecycle"] })), "lifecycle-viewmodel-android-2.9.0:androidx/lifecycle/ViewModel.android.kt:2");
+  // Only the artifact holding the class was asked for its sources.
+  assert.ok(fetched.every((u) => u.includes("lifecycle-viewmodel-android")), fetched.join("\n"));
+  // A library that publishes no sources: its class as javap shows it, nested classes included.
+  const home = process.env.JAVA_HOME;
+  const javac = home && path.join(home, "bin", "javac");
+  if (!javac || !existsSync(javac)) return t.diagnostic("no JDK: decompiled classes not checked");
+  const src = path.join(base, "src/com/ads/AdRequest.java");
+  await put(src, "package com.ads;\npublic class AdRequest {\n  public static final int MAX = 3;\n  public void load(String unit) {}\n  public static class Builder {\n    public AdRequest build() { return new AdRequest(); }\n  }\n}\n");
+  execFileSync(javac, ["-d", path.join(base, "classes"), src]);
+  const entries: Record<string, Buffer> = {};
+  for (const f of await fs.readdir(path.join(base, "classes/com/ads"))) entries[`com/ads/${f}`] = await fs.readFile(path.join(base, "classes/com/ads", f));
+  await put(path.join(cache, "com.ads/ads-lite/24.0.0/h/ads-lite-24.0.0.aar"), zip({ "classes.jar": zip(entries) }));
+  const closed = new Libraries({ storage: path.join(base, "storage2"), gradleHome: path.join(base, "gradle"), jdk: home, download: () => false });
+  t.after(() => closed.close());
+  const cls: any = await closed.find({ name: "AdRequest", packages: ["com.ads"] });
+  assert.equal(cls?.kind, "file");
+  const text = await fs.readFile(cls.file, "utf8");
+  assert.match(text, /decompiled from com\.ads:ads-lite:24\.0\.0/);
+  assert.match(text.split("\n")[cls.line], /class AdRequest/);
+  const load: any = await closed.find({ name: "load", packages: [], owner: { name: "AdRequest", packages: ["com.ads"] } });
+  assert.match(text.split("\n")[load.line], /void load\(java\.lang\.String\)/);
+  const max: any = await closed.find({ name: "MAX", packages: [], owner: { name: "AdRequest", packages: ["com.ads"] } });
+  assert.match(text.split("\n")[max.line], /int MAX/);
+  const builder: any = await closed.find({ name: "Builder", packages: [], owner: { name: "AdRequest", packages: ["com.ads"] } });
+  assert.match(text.split("\n")[builder.line], /class Builder/);
 });
