@@ -40,17 +40,10 @@ export interface RunConfiguration {
   /** Android app module: the build variant is chosen at run time (see `withVariant`). */
   android?: {
     module: string;
-    /**
-     * Command that prints the build variants as `cw-variant <name> <applicationId> [build-only]`
-     * lines (build-only: it cannot be installed, such as an unsigned release).
-     */
+    /** Command that lists the module's tasks (`tasks --all`), read by `parseVariants`. */
     variants?: string;
     /** The app declares product flavors: a variant must be known before it runs. */
     flavors?: boolean;
-    /** Runs (and launches) a variant given with `-PcwVariant=…`, through the init script. */
-    variantRun?: string;
-    /** Installs a variant given with `-PcwVariant=…`, without launching it. */
-    variantInstall?: string;
     /** The debug application ID, when the build file states it. */
     applicationId?: string;
     /**
@@ -200,7 +193,7 @@ export interface RunContext {
   /** The IntelliJ project directory ($PROJECT_DIR$) that holds the configuration. */
   root: string;
   modules: BuildModule[];
-  /** Gradle init script that adds the tasks running Application and Android configurations. */
+  /** Gradle init script that adds the task running Application configurations. */
   initScript: string;
   exists: (file: string) => boolean;
   env: Record<string, string | undefined>;
@@ -274,7 +267,10 @@ function moduleFor(ctx: RunContext, ideModule = "", mainClass = "") {
 }
 const gradleTask = (module: BuildModule, task: string) =>
   `${module.gradlePath === ":" ? "" : module.gradlePath}:${task}`;
-/** Install a build variant, then launch it, as Android Studio's Run does. */
+/**
+ * Install a build variant with the project's own task, then launch it, as Android Studio's Run
+ * does: `./gradlew :app:installFreeDebug`, then adb starts the variant's application ID.
+ */
 function androidRun(
   run: RunConfiguration,
   ctx: RunContext,
@@ -283,124 +279,123 @@ function androidRun(
   launch = true,
 ) {
   run.cwd = module.buildRoot;
-  const gradle = [
-    wrapper(ctx, module.buildRoot, "gradlew", "gradle"),
-    "--init-script",
-    quote(ctx.initScript),
-    "--no-configuration-cache",
-  ];
-  const project = quote(`-PcwProject=${module.gradlePath}`);
-  const variantRun = [
-    ...gradle,
-    gradleTask(module, "changesWorkbenchAndroidRun"),
-    project,
-    activity ? quote(`-PcwActivity=${activity}`) : "",
-    launch ? "" : "-PcwLaunch=false",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const variantInstall = [...gradle, gradleTask(module, "changesWorkbenchAndroidRun"), project, "-PcwLaunch=false"].join(" ");
-  const variants = [...gradle, "-q", gradleTask(module, "changesWorkbenchVariants"), project].join(" ");
-  const real = {
-    gradle: gradle[0],
+  const gradle = wrapper(ctx, module.buildRoot, "gradlew", "gradle");
+  run.android = {
+    module: module.dir,
+    applicationId: module.applicationId,
+    // The variants are the module's install and assemble tasks (no init script, no task of ours).
+    variants: `${gradle} -q ${gradleTask(module, "tasks")} --all`,
+    flavors: module.flavors || undefined,
+    gradle,
     tasks: module.gradlePath === ":" ? "" : module.gradlePath,
     adb: quote(findAdb([module.buildRoot], ctx.env)),
     activity: activity || undefined,
     launch,
   };
-  // Without flavors the debug variant needs no init script: install it and launch it. Other build
-  // types (release, staging…) go through the init script, which knows their application IDs.
-  if (!module.flavors && module.applicationId) {
-    const id = module.applicationId;
-    const adb = real.adb;
-    run.command = [
-      `${gradle[0]} ${gradleTask(module, "installDebug")}`,
-      !launch
-        ? ""
-        : activity
-          ? `${adb} shell am start -n ${quote(`${id}/${activity}`)}`
-          : `${adb} shell monkey --pct-syskeys 0 -p ${quote(id)} -c android.intent.category.LAUNCHER 1`,
-    ]
-      .filter(Boolean)
-      .join(" && ");
-    run.build = `${gradle[0]} ${gradleTask(module, "assemble")}`;
-    run.android = { module: module.dir, applicationId: id, variants, variantRun, variantInstall, ...real };
-    run.debug = {
-      kind: "android",
-      install: `${gradle[0]} ${gradleTask(module, "installDebug")}`,
-      activity: activity || undefined,
-    };
-    return;
-  }
-  run.command = variantRun;
-  run.debug = { kind: "android", install: variantInstall, activity: activity || undefined };
-  // `assembleDebug` covers every flavor; a chosen variant narrows it (see `buildCommand`).
-  run.build = `${gradle[0]} ${gradleTask(module, "assemble")}`;
-  run.android = {
-    module: module.dir,
-    applicationId: module.applicationId,
-    variants,
-    flavors: true,
-    variantRun,
-    variantInstall,
-    ...real,
-  };
+  // `assemble` plus the variant: `assembleDebug`, `assembleFreeDebug` (see `buildCommand`).
+  run.build = `${gradle} ${gradleTask(module, "assemble")}`;
+  // With flavors there is no default variant until the variants are read: `withVariant` names it.
+  run.command = withVariant(run, module.flavors ? undefined : "debug", module.applicationId && !module.flavors ? { debug: module.applicationId } : undefined)
+    ?? `${gradle} ${gradleTask(module, "install")}<Variant>`;
+  run.debug = { kind: "android", install: installTask(run, "debug")!, activity: activity || undefined };
 }
-/** Without flavors, `debug` runs with the plain Gradle task; any other variant names itself. */
-const plainDebug = (run: RunConfiguration, variant?: string) => !variant || (!run.android?.flavors && variant === "debug");
 const capital = (v: string) => v[0].toUpperCase() + v.slice(1);
 /** The project's install task of a variant, `./gradlew :app:installFreeDebug`. */
 const installTask = (run: RunConfiguration, variant: string) =>
   run.android?.gradle !== undefined ? `${run.android.gradle} ${run.android.tasks}:install${capital(variant)}` : undefined;
+/** The variant an Android configuration runs: the chosen one, else `debug` when there are no flavors. */
+const variantOf = (run: RunConfiguration, variant?: string) => variant ?? (run.android?.flavors ? undefined : "debug");
+/** The adb command that starts an installed application, as Android Studio's Run does. */
+export const launchCommand = (run: RunConfiguration, id: string) => {
+  const { adb = "adb", activity } = run.android ?? {};
+  return activity
+    ? `${adb} shell am start -n ${quote(`${id}/${activity}`)}`
+    : `${adb} shell monkey --pct-syskeys 0 -p ${quote(id)} -c android.intent.category.LAUNCHER 1`;
+};
 /**
  * The command that runs an Android configuration with a build variant such as `freeDebug`: the
- * project's own install task, then adb launches the variant's application ID. Until the variants
- * are read (`ids` gives the application IDs) it goes through the init script.
+ * project's own install task, then adb launches the variant's application ID (`ids`). Without a
+ * known application ID it only installs: the caller launches the app once the build tells it the
+ * ID. Undefined while a module with flavors has no variant chosen.
  */
 export const withVariant = (run: RunConfiguration, variant?: string, ids?: Record<string, string>) => {
-  if (!run.android || plainDebug(run, variant)) return run.command;
-  const install = installTask(run, variant!);
-  const id = ids?.[variant!];
-  if (install && id) {
-    const { adb, activity, launch } = run.android;
-    if (launch === false) return install;
-    const start = activity
-      ? `${adb} shell am start -n ${quote(`${id}/${activity}`)}`
-      : `${adb} shell monkey --pct-syskeys 0 -p ${quote(id)} -c android.intent.category.LAUNCHER 1`;
-    return `${install} && ${start}`;
-  }
-  return `${run.android.variantRun ?? run.command} ${quote(`-PcwVariant=${variant}`)}`;
+  if (!run.android) return run.command;
+  const name = variantOf(run, variant);
+  if (!name) return undefined;
+  const install = installTask(run, name);
+  if (!install) return run.command;
+  const id = ids?.[name] ?? (name === "debug" && !run.android.flavors ? run.android.applicationId : undefined);
+  if (run.android.launch === false || !id) return install;
+  return `${install} && ${launchCommand(run, id)}`;
 };
 /** The install command Debug runs for an Android configuration, with its variant. */
 export const installWithVariant = (run: RunConfiguration, variant?: string) =>
   run.debug?.kind === "android"
-    ? run.android && !plainDebug(run, variant)
-      ? (installTask(run, variant!) ?? `${run.android.variantInstall ?? run.debug.install} ${quote(`-PcwVariant=${variant}`)}`)
+    ? run.android
+      ? (() => {
+          const name = variantOf(run, variant);
+          return name ? installTask(run, name) : undefined;
+        })()
       : run.debug.install
     : undefined;
 /** The command that builds a configuration, for Android with its variant (`assembleFreeDebug`). */
 export const buildCommand = (run: RunConfiguration, variant?: string) =>
   run.android && run.build
-    ? `${run.build}${variant ? variant[0].toUpperCase() + variant.slice(1) : "Debug"}`
+    ? `${run.build}${variant ? capital(variant) : "Debug"}`
     : run.build;
-const variantLines = (output: string) => [
-  ...output.matchAll(/^cw-variant (\S+)(?:[ \t]+(\S+))?(?:[ \t]+(build-only))?[ \t]*$/gm),
+const lower = (v: string) => v[0].toLowerCase() + v.slice(1);
+/** Task names of a `tasks --all` listing that start with `prefix` (`installFreeDebug`). */
+const listed = (output: string, prefix: string) =>
+  [...output.matchAll(new RegExp(`^(?:\\S*:)?${prefix}([A-Z]\\w*)(?:\\s+-\\s|\\s*$)`, "gm"))]
+    .map((m) => m[1])
+    .filter((v) => !/(?:AndroidTest|UnitTest|TestFixtures|ScreenshotTest)$/.test(v));
+/**
+ * Variants that can be built but not installed (a release without a signing config): an
+ * `assemble<Variant>` task without its install task. A variant is told from a flavor's
+ * aggregate (`assembleFree`) by ending in a build type: `Release`, or one an installable has.
+ */
+export const parseBuildOnly = (output: string) => {
+  const installable = new Set(listed(output, "install"));
+  const types = new Set(["Release", ...[...installable].map((v) => /[A-Z][a-z0-9]*$/.exec(capital(v))?.[0] ?? "")]);
+  return [
+    ...new Set(
+      listed(output, "assemble").filter(
+        (v) => !installable.has(v) && [...types].some((t) => t && (v === t || v.endsWith(t))),
+      ),
+    ),
+  ].map(lower);
+};
+/** Build variants of an Android app module, from `gradle <module>:tasks --all`: installable first. */
+export const parseVariants = (output: string) => [
+  ...new Set([...listed(output, "install").map(lower), ...parseBuildOnly(output)]),
 ];
-/** Variants that can be built but not installed (no signing config). */
-export const parseBuildOnly = (output: string) =>
-  variantLines(output).flatMap((m) => (m[3] ? [m[1]] : []));
-/** Variant names from the output of `android.variants`. */
-export const parseVariants = (output: string) =>
-  variantLines(output).map((m) => m[1]);
-/** The application IDs printed next to the variants (`dev.app.hmg`). */
-export const parseApplicationIds = (output: string) => [
-  ...new Set(variantLines(output).flatMap((m) => (m[2] ? [m[2]] : []))),
-];
-/** Variant name → application ID, from the output of `android.variants`. */
-export const parseVariantIds = (output: string) =>
-  Object.fromEntries(
-    variantLines(output).flatMap((m) => (m[2] ? [[m[1], m[2]]] : [])),
-  ) as Record<string, string>;
+/**
+ * Variant name → application ID, from the `output-metadata.json` files the Android Gradle plugin
+ * writes next to each APK it builds (the real IDs, flavors and suffixes applied).
+ */
+export async function readApplicationIds(moduleDir: string): Promise<Record<string, string>> {
+  const ids: Record<string, string> = {};
+  const walk = async (dir: string, depth: number) => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const file = path.join(dir, e.name);
+      if (e.isDirectory() && depth < 4) await walk(file, depth + 1);
+      else if (e.name === "output-metadata.json")
+        try {
+          const meta = JSON.parse(await fs.readFile(file, "utf8"));
+          if (typeof meta.variantName === "string" && typeof meta.applicationId === "string" && !/AndroidTest$/.test(meta.variantName))
+            ids[meta.variantName] = meta.applicationId;
+        } catch {}
+    }
+  };
+  for (const at of ["build/outputs/apk", "build/intermediates/apk"]) await walk(path.join(moduleDir, at), 0);
+  return ids;
+}
 /** IntelliJ's default: `debug`, else the first debug variant, else the first one. */
 export const defaultVariant = (variants: string[]) =>
   variants.includes("debug")
@@ -890,7 +885,7 @@ function block(text: string, at: number) {
     else if (text[i] === "}" && --depth === 0) return text.slice(open + 1, i);
   return text.slice(open + 1);
 }
-/** The Gradle init script behind Application, Kotlin and Android configurations. */
+/** The Gradle init script behind Application and Kotlin configurations. */
 export const INIT_SCRIPT = `// Changes Workbench: runs an IntelliJ Application configuration on a module's runtime classpath.
 def props = gradle.startParameter.projectProperties
 def split = { String text -> text ? (text =~ /"([^"]*)"|'([^']*)'|(\\S+)/).collect { it[1] ?: it[2] ?: it[3] } : [] }
@@ -913,53 +908,6 @@ allprojects { project ->
       args(split(props.cwArgs))
       jvmArgs(split(props.cwJvmArgs))
       standardInput = System.in
-    }
-  }
-}
-// Android app modules: list the build variants, or install one and launch it like Android Studio.
-allprojects { project ->
-  if (project.path != props.cwProject) return
-  project.pluginManager.withPlugin('com.android.application') {
-    def components = project.extensions.findByName('androidComponents')
-    def ids = [:]
-    if (components != null)
-      components.onVariants(components.selector().all(), { variant -> ids[variant.name] = variant.applicationId } as Action)
-    else
-      project.android.applicationVariants.all { variant -> ids[variant.name] = project.provider { variant.applicationId } }
-    def install = { String name -> 'install' + name.substring(0, 1).toUpperCase() + name.substring(1) }
-    def installable = { ids.keySet().findAll { project.tasks.names.contains(install(it)) }.sort() }
-    def chosen = { ->
-      if (props.cwVariant) return props.cwVariant
-      def names = installable()
-      names.contains('debug') ? 'debug' : names.size() == 1 ? names[0] : null
-    }
-    project.tasks.register('changesWorkbenchVariants') {
-      doLast {
-        def can = installable()
-        ids.keySet().sort().each { logger.quiet("cw-variant \$it \${ids[it].get()}\${can.contains(it) ? '' : ' build-only'}") }
-      }
-    }
-    project.tasks.register('changesWorkbenchAndroidRun') {
-      dependsOn { def name = chosen(); name && project.tasks.names.contains(install(name)) ? install(name) : [] }
-      doLast {
-        def name = chosen()
-        if (!name || !project.tasks.names.contains(install(name)))
-          throw new GradleException(name && ids.containsKey(name)
-            ? "\$name cannot be installed (it has no signing config). Build it, or choose one of: \${installable().join(', ')}"
-            : "Choose a build variant of \${project.path}: \${installable().join(', ')}")
-        if (props.cwLaunch == 'false') return
-        def id = ids[name].get()
-        def adb = 'adb'
-        try {
-          adb = components != null ? components.sdkComponents.adb.get().asFile.path : project.android.adbExecutable.path
-        } catch (ignored) {}
-        def command = props.cwActivity
-          ? [adb, 'shell', 'am', 'start', '-n', "\$id/\${props.cwActivity}".toString()]
-          : [adb, 'shell', 'monkey', '--pct-syskeys', '0', '-p', id, '-c', 'android.intent.category.LAUNCHER', '1']
-        logger.lifecycle("Launching \$id (\$name)")
-        if (new ProcessBuilder(command*.toString()).inheritIO().start().waitFor() != 0)
-          throw new GradleException("adb could not launch \$id")
-      }
     }
   }
 }

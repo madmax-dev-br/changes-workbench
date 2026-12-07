@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.5
+
+- Android apps no longer use any task of the workbench: Run, Debug and Build run the configurations from `.run` (and Android Studio's) with the chosen build variant through the project's own tasks, `./gradlew :app:install<Variant>` and `assemble<Variant>`. This fixes "Task 'changesWorkbenchAndroidRun' not found" and "Task 'changesWorkbenchVariants' not found".
+- Build variants are read from the module's own tasks (`./gradlew :app:tasks --all`): every installable variant, plus the build-only ones (a release without a signing config).
+- The application ID that adb launches comes from the APK the install just built (`output-metadata.json`), so flavors and suffixes are always right.
+- An app with product flavors and no variant chosen asks for one before it runs.
+
 ## 2.2.4
 
 - ⌘-click on a declaration's name (a class, function, property or enum entry) shows its usages, as Android Studio does. With a single usage it goes straight there.

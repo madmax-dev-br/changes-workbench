@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseDevices, parseJvm, parseProcessNames } from "../src/host/debug";
-import { parseApplicationIds, parseVariants } from "../src/host/runs";
+import { readApplicationIds } from "../src/host/runs";
 
 test("reads online Android devices with readable names", () => {
   assert.deepEqual(
@@ -66,16 +66,19 @@ test("finds JVMs started with a JDWP server and their main class", () => {
   assert.equal(parseJvm(1, "java -cp . Main"), undefined);
 });
 
-test("variant listing carries each variant's application ID", () => {
-  const output =
-    "cw-variant interHmgDebug dev.shop.hmg\ncw-variant pjMockServerDebug dev.shop.pj.mock\ncw-variant legacyDebug\n";
-  assert.deepEqual(parseVariants(output), [
-    "interHmgDebug",
-    "pjMockServerDebug",
-    "legacyDebug",
-  ]);
-  assert.deepEqual(parseApplicationIds(output), [
-    "dev.shop.hmg",
-    "dev.shop.pj.mock",
-  ]);
+test("application IDs come from the APK metadata of each built variant", async (t) => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "changes-apk-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const meta = async (at: string, variantName: string, applicationId: string) => {
+    await fs.mkdir(path.join(dir, at), { recursive: true });
+    await fs.writeFile(path.join(dir, at, "output-metadata.json"), JSON.stringify({ version: 3, applicationId, variantName }));
+  };
+  await meta("build/outputs/apk/interHmg/debug", "interHmgDebug", "dev.shop.hmg");
+  await meta("build/intermediates/apk/pjMockServer/debug", "pjMockServerDebug", "dev.shop.pj.mock");
+  await meta("build/outputs/apk/androidTest/interHmg/debug", "interHmgDebugAndroidTest", "dev.shop.hmg.test");
+  assert.deepEqual(await readApplicationIds(dir), { interHmgDebug: "dev.shop.hmg", pjMockServerDebug: "dev.shop.pj.mock" });
+  assert.deepEqual(await readApplicationIds(path.join(dir, "missing")), {});
 });

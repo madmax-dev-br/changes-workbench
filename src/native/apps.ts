@@ -23,8 +23,8 @@ import {
   installWithVariant,
   loadRuns,
   parseBuildOnly,
-  parseVariantIds,
   parseVariants,
+  readApplicationIds,
   withVariant,
   type BuildModule,
   type RunConfiguration,
@@ -438,6 +438,13 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     const ids = run.android && this.context.workspaceState.get<Record<string, string> | string[]>(`variantIds:${run.android.module}`);
     return ids && !Array.isArray(ids) ? ids : undefined;
   }
+  /** Keeps the application IDs of the variants the module has built (their APK metadata). */
+  private async rememberIds(run: RunConfiguration) {
+    const module = run.android!.module;
+    const ids = { ...this.variantIds(run), ...(await readApplicationIds(module)) };
+    await this.context.workspaceState.update(`variantIds:${module}`, ids);
+    return ids;
+  }
   private cachedVariants(run: RunConfiguration) {
     return run.android?.variants ? this.context.workspaceState.get<string[]>(`variants:${run.android.module}`) : undefined;
   }
@@ -462,14 +469,13 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (job) return job;
     job = Promise.resolve(vscode.window
       .withProgress({ location: vscode.ProgressLocation.Window, title: `Reading build variants of ${run.name}` }, async () => {
-        await this.writeInitScript();
         const out = (await exec(win ? "cmd.exe" : "/bin/sh", win ? ["/d", "/s", "/c", command!] : ["-c", command!], run.cwd, {
           env: run.env,
           timeout: 15 * 60_000,
         })).toString();
         const found = parseVariants(out);
-        if (!found.length) throw new Error(`No build variants in the output of: ${command}`);
-        await this.context.workspaceState.update(`variantIds:${module}`, parseVariantIds(out));
+        if (!found.length) throw new Error(`No install or assemble tasks of build variants in the output of: ${command}`);
+        await this.rememberIds(run);
         await this.context.workspaceState.update(`variantBuildOnly:${module}`, parseBuildOnly(out));
         await this.context.workspaceState.update(`variants:${module}`, found);
         return found;
@@ -669,7 +675,12 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       return;
     }
     if (run.android?.flavors && !this.cachedVariants(run)) await this.loadVariants(run).catch(() => {});
-    const variant = this.variant(root, run);
+    let variant = this.variant(root, run);
+    if (run.android?.flavors && !variant) {
+      await this.pickVariant({ kind: "app", root, run });
+      variant = this.variant(root, run);
+      if (!variant) return;
+    }
     if (run.android && variant && mode !== "build" && this.context.workspaceState.get<string[]>(`variantBuildOnly:${run.android.module}`)?.includes(variant)) {
       const choice = await vscode.window.showWarningMessage(
         `The ${variant} variant has no signing config, so it can be built but not installed.`,
@@ -697,10 +708,36 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (mode === "run") {
       const command = withVariant(run, variant, this.variantIds(run));
       if (!command) throw new Error(run.reason ?? `'${run.name}' cannot run here.`);
-      await this.execute(root, run.name, plan(run, all, { command, cwd: run.cwd, env: { ...run.env } }), env);
+      const code = await this.execute(root, run.name, plan(run, all, { command, cwd: run.cwd, env: { ...run.env } }), env);
+      // The install task ran without a known application ID: the APK it built tells it, then
+      // adb launches the app as Android Studio does.
+      if (run.android && code === 0 && device) {
+        const name = variant ?? "debug";
+        const launched = command !== installWithVariant(run, variant);
+        const ids = await this.rememberIds(run);
+        if (run.android.launch !== false && !launched) await this.launch(run, ids[name] ?? (run.android.flavors ? undefined : run.android.applicationId), name, device.serial);
+      }
       return;
     }
     await this.debug(root, run, variant, all, env, device?.serial);
+  }
+
+  /** Starts an installed Android app: its activity, or its launcher one. */
+  private async launch(run: RunConfiguration, id: string | undefined, variant: string, serial: string) {
+    if (!id) {
+      void vscode.window.showWarningMessage(`${variant} was installed, but its application ID is unknown, so it was not launched.`);
+      return;
+    }
+    const adb = this.devices.adb;
+    const activity = run.android?.activity;
+    const args = activity
+      ? ["shell", "am", "start", "-n", `${id}/${activity}`]
+      : ["shell", "monkey", "--pct-syskeys", "0", "-p", id, "-c", "android.intent.category.LAUNCHER", "1"];
+    try {
+      await exec(adb, ["-s", serial, ...args], os.homedir(), { timeout: 30000 });
+    } catch (e) {
+      void vscode.window.showErrorMessage(`Could not launch ${id}: ${errorMessage(e)}`);
+    }
   }
 
   // ── Debug ─────────────────────────────────────────────────────────────────────────────
@@ -718,13 +755,14 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     const name = `Debug ${run.name}`;
     if (dbg.kind === "android") {
       const adb = this.devices.adb;
-      const ids = this.context.workspaceState.get<Record<string, string> | string[]>(`variantIds:${run.android!.module}`);
-      const id =
-        (variant && ids && !Array.isArray(ids) ? ids[variant] : undefined) ?? run.android!.applicationId;
-      if (!id) throw new Error(`The application ID of '${run.name}' is unknown: reload its build variants.`);
-      const install = installWithVariant(run, variant)!;
+      const install = installWithVariant(run, variant);
+      if (!install) throw new Error(`Choose a build variant of '${run.name}' first.`);
       const code = await this.execute(root, name, plan(run, all, { label: `Install ${variant ?? "debug"}`, command: install, cwd: run.cwd, env: { ...run.env } }), env);
       if (code !== 0) return;
+      // The APK just built names its application ID.
+      const ids = await this.rememberIds(run);
+      const id = ids[variant ?? "debug"] ?? (run.android!.flavors ? undefined : run.android!.applicationId);
+      if (!id) throw new Error(`The application ID of the ${variant ?? "debug"} variant of '${run.name}' is unknown.`);
       await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: `Starting ${id} for debugging…`, cancellable: true },
         async (_, token) => {

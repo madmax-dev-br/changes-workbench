@@ -8,7 +8,6 @@ import {
   defaultVariant,
   loadRuns,
   parseBuildOnly,
-  parseVariantIds,
   parseVariants,
   resolveRun,
   resolveRuns,
@@ -257,7 +256,7 @@ test("reads workspace.xml run configurations, skipping templates", () => {
     [
       [
         "app",
-        "gradle --init-script changes-workbench-run.gradle --no-configuration-cache :app:changesWorkbenchAndroidRun -PcwProject=:app -PcwActivity=dev.shop.MainActivity",
+        "gradle :app:installDebug",
       ],
     ],
   );
@@ -320,39 +319,26 @@ test("detects Android app modules in separate Gradle builds below the repository
     byName.app.command!,
     /^\.\/gradlew :app:installDebug && \S*adb shell monkey --pct-syskeys 0 -p dev\.mobile\.app\.debug -c android\.intent\.category\.LAUNCHER 1$/,
   );
-  // Build variants are still offered: debug stays fast, release goes through the init script.
-  assert.equal(
-    byName.app.android!.variants,
-    "./gradlew --init-script /store/run.gradle --no-configuration-cache -q :app:changesWorkbenchVariants -PcwProject=:app",
-  );
+  // Build variants come from the module's own tasks: no init script, no task of ours.
+  assert.equal(byName.app.android!.variants, "./gradlew -q :app:tasks --all");
   assert.equal(withVariant(byName.app, "debug"), byName.app.command);
   assert.equal(withVariant(byName.app, undefined), byName.app.command);
-  assert.equal(
-    withVariant(byName.app, "release"),
-    "./gradlew --init-script /store/run.gradle --no-configuration-cache :app:changesWorkbenchAndroidRun -PcwProject=:app -PcwVariant=release",
-  );
-  // Once the variants are read, the project's own install task, then adb launches the variant.
+  // Another variant installs with its own task; adb launches it once its application ID is known.
+  assert.equal(withVariant(byName.app, "release"), "./gradlew :app:installRelease");
   assert.match(
     withVariant(byName.app, "release", { release: "dev.mobile.app" })!,
     /^\.\/gradlew :app:installRelease && \S*adb shell monkey --pct-syskeys 0 -p dev\.mobile\.app -c android\.intent\.category\.LAUNCHER 1$/,
   );
   assert.equal(installWithVariant(byName.app, "release"), "./gradlew :app:installRelease");
+  assert.equal(installWithVariant(byName.app), "./gradlew :app:installDebug");
   assert.equal(buildCommand(byName.app, "release"), "./gradlew :app:assembleRelease");
   assert.equal(byName.app.android!.applicationId, "dev.mobile.app.debug");
   assert.equal(buildCommand(byName.app), "./gradlew :app:assembleDebug");
-  // With flavors the variant is read from Gradle and chosen at run time.
-  assert.equal(
-    byName.shop.command,
-    "./gradlew --init-script /store/run.gradle --no-configuration-cache :shop:changesWorkbenchAndroidRun -PcwProject=:shop",
-  );
-  assert.equal(
-    byName.shop.android!.variants,
-    "./gradlew --init-script /store/run.gradle --no-configuration-cache -q :shop:changesWorkbenchVariants -PcwProject=:shop",
-  );
-  assert.equal(
-    withVariant(byName.shop, "hmgDebug"),
-    `${byName.shop.command} -PcwVariant=hmgDebug`,
-  );
+  // With flavors the variant must be chosen before it runs.
+  assert.equal(byName.shop.android!.variants, "./gradlew -q :shop:tasks --all");
+  assert.equal(withVariant(byName.shop, undefined), undefined);
+  assert.equal(installWithVariant(byName.shop), undefined);
+  assert.equal(withVariant(byName.shop, "hmgDebug"), "./gradlew :shop:installHmgDebug");
   assert.match(
     withVariant(byName.shop, "hmgDebug", { hmgDebug: "dev.shop.hmg" })!,
     /^\.\/gradlew :shop:installHmgDebug && \S*adb shell monkey .* -p dev\.shop\.hmg /,
@@ -367,12 +353,10 @@ test("detects Android app modules in separate Gradle builds below the repository
     buildCommand(byName.shop, "hmgDebug"),
     "./gradlew :shop:assembleHmgDebug",
   );
+  for (const run of runs) assert.doesNotMatch(`${run.command} ${run.android?.variants ?? ""}`, /changesWorkbenchAndroid|changesWorkbenchVariants|cwVariant/);
   // A standalone module without a settings file is its own build.
   assert.equal(byName.legacy.cwd, path.join(dir, "tools/legacy"));
-  assert.match(
-    byName.legacy.command!,
-    /^gradle .* :changesWorkbenchAndroidRun -PcwProject=:$/,
-  );
+  assert.equal(byName.legacy.command, "gradle :installDebug");
   assert.match(
     byName.Tool.command!,
     /:core:changesWorkbenchRun .*-PcwMain=dev\.mobile\.Tool/,
@@ -463,22 +447,32 @@ test("rolls back modified, added and deleted hunks like IntelliJ's gutter", () =
   );
 });
 
-test("reads build variants and picks IntelliJ's default", () => {
-  const variants = parseVariants(
-    "> Configure project :app\ncw-variant interHmgDebug\ncw-variant interMockServerDebug\ncw-variant pjMockServerDebug\n",
-  );
-  assert.deepEqual(variants, [
-    "interHmgDebug",
-    "interMockServerDebug",
-    "pjMockServerDebug",
-  ]);
+test("reads build variants from the module's own tasks and picks IntelliJ's default", () => {
+  const tasks = [
+    "> Configure project :app",
+    "Install tasks",
+    "-------------",
+    "installInterHmgDebug - Installs the DebugInterHmg build.",
+    "installInterHmgDebugAndroidTest - Installs the android (on device) tests for the InterHmgDebug build.",
+    "installInterMockServerDebug - Installs the DebugInterMockServer build.",
+    "installPjMockServerDebug - Installs the DebugPjMockServer build.",
+    "uninstallInterHmgDebug - Uninstalls the DebugInterHmg build.",
+    "Build tasks",
+    "assembleInterHmg - Assembles main outputs for InterHmg.",
+    "assembleInterHmgDebug - Assembles main output for variant interHmgDebug",
+    "assembleInterHmgRelease - Assembles main output for variant interHmgRelease",
+    "assembleInterHmgDebugUnitTest - Assembles main output for variant interHmgDebugUnitTest",
+    "assembleRelease - Assembles main outputs for all Release variants.",
+  ].join("\n");
+  const variants = parseVariants(tasks);
+  assert.deepEqual(variants, ["interHmgDebug", "interMockServerDebug", "pjMockServerDebug", "interHmgRelease", "release"]);
+  assert.deepEqual(parseBuildOnly(tasks), ["interHmgRelease", "release"]);
   assert.equal(defaultVariant(variants), "interHmgDebug");
   assert.equal(defaultVariant(["release", "debug"]), "debug");
   assert.equal(defaultVariant([]), undefined);
-  const out = "cw-variant debug dev.app.debug\ncw-variant release dev.app build-only\ncw-variant staging dev.app.staging\n";
-  assert.deepEqual(parseVariants(out), ["debug", "release", "staging"]);
-  assert.deepEqual(parseBuildOnly(out), ["release"]);
-  assert.deepEqual(parseVariantIds(out), { debug: "dev.app.debug", release: "dev.app", staging: "dev.app.staging" });
+  const plain = "installDebug - Installs the Debug build.\ninstallStaging - Installs the Staging build.\nassembleDebug - x\nassembleRelease - x\nassembleStaging - x\n";
+  assert.deepEqual(parseVariants(plain), ["debug", "staging", "release"]);
+  assert.deepEqual(parseBuildOnly(plain), ["release"]);
 });
 
 test("Maven configurations debug where their code runs", () => {
