@@ -46,8 +46,8 @@ const mergeResult = (tab?: vscode.Tab): vscode.Uri | undefined => {
 export class Vcs implements vscode.Disposable {
   private subs: vscode.Disposable[] = [];
   /** Pull and Push in the status bar, with the incoming and outgoing commits of the active repository. */
-  private pullStatus = vscode.window.createStatusBarItem("changesWorkbench.pull", vscode.StatusBarAlignment.Left, 49.2);
-  private pushStatus = vscode.window.createStatusBarItem("changesWorkbench.push", vscode.StatusBarAlignment.Left, 49.1);
+  private pullStatus = vscode.window.createStatusBarItem("changesWorkbench.pull", vscode.StatusBarAlignment.Left, 9999.2);
+  private pushStatus = vscode.window.createStatusBarItem("changesWorkbench.push", vscode.StatusBarAlignment.Left, 9999.1);
   constructor(private repos: Repos) {
     this.pullStatus.name = "Pull (Update Project)";
     this.pushStatus.name = "Push";

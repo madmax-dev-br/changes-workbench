@@ -53,6 +53,15 @@ export interface RunConfiguration {
     variantInstall?: string;
     /** The debug application ID, when the build file states it. */
     applicationId?: string;
+    /**
+     * The project's own tasks, as Android Studio runs them: `<gradle> <tasks>:install<Variant>`,
+     * then adb launches the app (`activity`, or the launcher one; no launch when `launch` is false).
+     */
+    gradle?: string;
+    tasks?: string;
+    adb?: string;
+    activity?: string;
+    launch?: boolean;
   };
 }
 /** A "Before launch" step of a configuration. */
@@ -292,11 +301,18 @@ function androidRun(
     .join(" ");
   const variantInstall = [...gradle, gradleTask(module, "changesWorkbenchAndroidRun"), project, "-PcwLaunch=false"].join(" ");
   const variants = [...gradle, "-q", gradleTask(module, "changesWorkbenchVariants"), project].join(" ");
+  const real = {
+    gradle: gradle[0],
+    tasks: module.gradlePath === ":" ? "" : module.gradlePath,
+    adb: quote(findAdb([module.buildRoot], ctx.env)),
+    activity: activity || undefined,
+    launch,
+  };
   // Without flavors the debug variant needs no init script: install it and launch it. Other build
   // types (release, staging…) go through the init script, which knows their application IDs.
   if (!module.flavors && module.applicationId) {
     const id = module.applicationId;
-    const adb = quote(findAdb([module.buildRoot], ctx.env));
+    const adb = real.adb;
     run.command = [
       `${gradle[0]} ${gradleTask(module, "installDebug")}`,
       !launch
@@ -308,7 +324,7 @@ function androidRun(
       .filter(Boolean)
       .join(" && ");
     run.build = `${gradle[0]} ${gradleTask(module, "assemble")}`;
-    run.android = { module: module.dir, applicationId: id, variants, variantRun, variantInstall };
+    run.android = { module: module.dir, applicationId: id, variants, variantRun, variantInstall, ...real };
     run.debug = {
       kind: "android",
       install: `${gradle[0]} ${gradleTask(module, "installDebug")}`,
@@ -327,20 +343,39 @@ function androidRun(
     flavors: true,
     variantRun,
     variantInstall,
+    ...real,
   };
 }
 /** Without flavors, `debug` runs with the plain Gradle task; any other variant names itself. */
 const plainDebug = (run: RunConfiguration, variant?: string) => !variant || (!run.android?.flavors && variant === "debug");
-/** The command that runs an Android configuration with a build variant such as `freeDebug`. */
-export const withVariant = (run: RunConfiguration, variant?: string) =>
-  run.android && !plainDebug(run, variant)
-    ? `${run.android.variantRun ?? run.command} ${quote(`-PcwVariant=${variant}`)}`
-    : run.command;
+const capital = (v: string) => v[0].toUpperCase() + v.slice(1);
+/** The project's install task of a variant, `./gradlew :app:installFreeDebug`. */
+const installTask = (run: RunConfiguration, variant: string) =>
+  run.android?.gradle !== undefined ? `${run.android.gradle} ${run.android.tasks}:install${capital(variant)}` : undefined;
+/**
+ * The command that runs an Android configuration with a build variant such as `freeDebug`: the
+ * project's own install task, then adb launches the variant's application ID. Until the variants
+ * are read (`ids` gives the application IDs) it goes through the init script.
+ */
+export const withVariant = (run: RunConfiguration, variant?: string, ids?: Record<string, string>) => {
+  if (!run.android || plainDebug(run, variant)) return run.command;
+  const install = installTask(run, variant!);
+  const id = ids?.[variant!];
+  if (install && id) {
+    const { adb, activity, launch } = run.android;
+    if (launch === false) return install;
+    const start = activity
+      ? `${adb} shell am start -n ${quote(`${id}/${activity}`)}`
+      : `${adb} shell monkey --pct-syskeys 0 -p ${quote(id)} -c android.intent.category.LAUNCHER 1`;
+    return `${install} && ${start}`;
+  }
+  return `${run.android.variantRun ?? run.command} ${quote(`-PcwVariant=${variant}`)}`;
+};
 /** The install command Debug runs for an Android configuration, with its variant. */
 export const installWithVariant = (run: RunConfiguration, variant?: string) =>
   run.debug?.kind === "android"
     ? run.android && !plainDebug(run, variant)
-      ? `${run.android.variantInstall ?? run.debug.install} ${quote(`-PcwVariant=${variant}`)}`
+      ? (installTask(run, variant!) ?? `${run.android.variantInstall ?? run.debug.install} ${quote(`-PcwVariant=${variant}`)}`)
       : run.debug.install
     : undefined;
 /** The command that builds a configuration, for Android with its variant (`assembleFreeDebug`). */
@@ -733,6 +768,31 @@ const skipped = new Set([
   "node_modules",
   "intermediates",
 ]);
+/**
+ * Android Studio's "Sync Project with Gradle Files" from the command line: one step per Gradle
+ * build that configures it and, for each Android app module, generates the sources of its chosen
+ * variant (R, BuildConfig, view binding), which resolves its dependencies too.
+ */
+export function gradleSync(
+  modules: BuildModule[],
+  variantOf: (module: BuildModule) => string | undefined,
+  exists: (file: string) => boolean = existsSync,
+): BeforeStep[] {
+  const builds = new Map<string, BuildModule[]>();
+  for (const m of modules.filter((m) => m.kind === "gradle")) builds.set(m.buildRoot, [...(builds.get(m.buildRoot) ?? []), m]);
+  return [...builds].map(([buildRoot, mods]) => {
+    const tasks = mods.flatMap((m) => {
+      if (!m.android) return [];
+      const variant = variantOf(m) ?? (m.flavors ? undefined : "debug");
+      return variant ? [gradleTask(m, `generate${variant[0].toUpperCase()}${variant.slice(1)}Sources`)] : [];
+    });
+    return {
+      label: `Gradle sync: ${path.basename(buildRoot)}`,
+      cwd: buildRoot,
+      command: [wrapper(context(buildRoot, { exists }), buildRoot, "gradlew", "gradle"), ...(tasks.length ? tasks : ["help"])].join(" "),
+    };
+  });
+}
 /** Gradle and Maven modules below `root`, including separate builds in subfolders. */
 export async function findModules(root: string): Promise<BuildModule[]> {
   const found: { dir: string; file: string; text: string }[] = [];

@@ -2,7 +2,7 @@
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
   "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -55,6 +55,9 @@
     }
   },
   "contributes": {
+    "configurationDefaults": {
+      "git.enableStatusBarSync": false
+    },
     "viewsContainers": {
       "activitybar": [
         {
@@ -358,6 +361,12 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "changesWorkbench.gradle.sync",
+        "title": "Sync Project with Gradle Files",
+        "category": "Changes",
+        "icon": "$(sync)"
+      },
+      {
         "command": "changesWorkbench.apps.refresh",
         "title": "Reload Run Configurations",
         "category": "Changes",
@@ -550,6 +559,11 @@
           "command": "changesWorkbench.commits.repo",
           "when": "view == changesWorkbench.commits",
           "group": "more@1"
+        },
+        {
+          "command": "changesWorkbench.gradle.sync",
+          "when": "view == changesWorkbench.apps && changesWorkbench.hasGradle",
+          "group": "navigation@0"
         },
         {
           "command": "changesWorkbench.selectRun",

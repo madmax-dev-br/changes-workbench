@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.3
+
+- Android apps run the project's own Gradle tasks, as Android Studio does: `./gradlew :app:installFreeDebug`, then adb launches the variant's application ID (or the configuration's activity). The workbench's helper task is only used to read the build variants.
+- **Sync Project with Gradle Files** in the status bar and in Run Configurations: configures every Gradle build, generates the sources of each Android app's variant (`generate<Variant>Sources`), then reads the configurations and variants again.
+- **Pull** and **Push** sit right after the branch in the status bar. Git's own sync button (the spinning arrows beside the branch) is hidden by default (`git.enableStatusBarSync`).
+
 ## 2.2.2
 
 - Maven configurations find Maven the way Android Studio and IntelliJ do, instead of only `mvn` on the editor's PATH (which often lacks what your shell adds, so the run failed with "mvn: command not found"). They use the Maven wrapper when there is one, and otherwise, in order:

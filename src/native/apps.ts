@@ -18,6 +18,7 @@ import {
   INIT_SCRIPT,
   buildCommand,
   defaultVariant,
+  gradleSync,
   findModules,
   installWithVariant,
   loadRuns,
@@ -84,6 +85,8 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private runStatus = vscode.window.createStatusBarItem("changesWorkbench.run", vscode.StatusBarAlignment.Left, 100);
   private debugStatus = vscode.window.createStatusBarItem("changesWorkbench.debug", vscode.StatusBarAlignment.Left, 99);
   private variantStatus = vscode.window.createStatusBarItem("changesWorkbench.variant", vscode.StatusBarAlignment.Left, 99.5);
+  private syncStatus = vscode.window.createStatusBarItem("changesWorkbench.gradleSync", vscode.StatusBarAlignment.Left, 100.5);
+  private syncing = false;
   private log = vscode.window.createOutputChannel("Changes Workbench", { log: true });
 
   constructor(
@@ -96,6 +99,10 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     this.variantStatus.name = "Build variant";
     this.variantStatus.command = "changesWorkbench.selectVariant";
     this.debugStatus.text = "$(debug-alt)";
+    this.syncStatus.name = "Sync Project with Gradle Files";
+    this.syncStatus.text = "$(sync)";
+    this.syncStatus.tooltip = "Sync Project with Gradle Files";
+    this.syncStatus.command = "changesWorkbench.gradle.sync";
     this.debugStatus.command = "changesWorkbench.debug";
     this.view = vscode.window.createTreeView("changesWorkbench.apps", { treeDataProvider: this });
     const reload = debounce(() => {
@@ -113,6 +120,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       this.runStatus,
       this.variantStatus,
       this.debugStatus,
+      this.syncStatus,
       this.log,
       watcher,
       devices.onDidChange(() => this.updateStatus()),
@@ -129,6 +137,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       vscode.commands.registerCommand("changesWorkbench.apps.filter", safe(() => this.askFilter())),
       vscode.commands.registerCommand("changesWorkbench.apps.clearFilter", () => this.setFilter("")),
       vscode.commands.registerCommand("changesWorkbench.apps.refresh", safe(() => this.reloadAll())),
+      vscode.commands.registerCommand("changesWorkbench.gradle.sync", safe(() => this.gradleSync())),
       vscode.commands.registerCommand("changesWorkbench.apps.openConfig", safe((n: Node) => this.openConfig(n))),
       vscode.commands.registerCommand("changesWorkbench.attachDebugger", safe(() => this.attachToProcess())),
     );
@@ -176,6 +185,40 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       this.loads.set(root, job);
     }
     return have && !fresh ? have : job;
+  }
+  /** Android Studio's Sync Project with Gradle Files: configure every build, then read it again. */
+  private async gradleSync() {
+    if (this.syncing) return;
+    this.syncing = true;
+    this.syncStatus.text = "$(sync~spin)";
+    try {
+      for (const repo of await this.repos.all()) {
+        this.modules.delete(repo.root);
+        const modules = await this.moduleList(repo.root);
+        const variantOf = (m: { dir: string }) => {
+          const variants = this.context.workspaceState.get<string[]>(`variants:${m.dir}`);
+          if (!variants?.length) return undefined;
+          const saved = this.context.workspaceState.get<string>(`variant:${repo.root}\0${m.dir}`);
+          return saved && variants.includes(saved) ? saved : defaultVariant(variants);
+        };
+        const steps = gradleSync(modules, variantOf);
+        if (!steps.length) continue;
+        const code = await this.execute(repo.root, "Gradle Sync", { steps: steps.map((s) => ({ label: s.label, command: s.command!, cwd: s.cwd!, env: {} })), skipped: [] });
+        if (code !== 0) {
+          void vscode.window.showErrorMessage(`Gradle sync of ${path.basename(repo.root)} failed: see the Gradle Sync terminal.`);
+          return;
+        }
+        const runs = await this.load(repo.root, true);
+        const android = new Map(runs.filter((r) => r.android?.variants).map((r) => [r.android!.module, r]));
+        await Promise.all([...android.values()].map((r) => this.loadVariants(r, true).catch(() => {})));
+      }
+      this.emitter.fire(undefined);
+      void vscode.window.showInformationMessage("Gradle sync finished.");
+    } finally {
+      this.syncing = false;
+      this.syncStatus.text = "$(sync)";
+      this.updateStatus();
+    }
   }
   private async reloadAll() {
     await Promise.all((await this.repos.all()).map((r) => this.load(r.root, true)));
@@ -237,6 +280,12 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         "changesWorkbench.hasAndroid",
         [...this.configs.values()].some((runs) => runs.some((r) => r.android)),
       );
+      const gradle = [...this.configs.values()].some((runs) =>
+        runs.some((r) => r.android || r.type === "GradleRunConfiguration" || /gradle/.test(r.command ?? "")),
+      );
+      void vscode.commands.executeCommand("setContext", "changesWorkbench.hasGradle", gradle);
+      if (gradle) this.syncStatus.show();
+      else this.syncStatus.hide();
       if (!total || !sel) this.variantStatus.hide();
       if (!total) {
         this.runStatus.hide();
@@ -315,7 +364,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         tooltip: step.skipped ?? step.command,
       });
     if (run.compound) nodes.push({ kind: "step", label: `Starts: ${run.compound.join(", ")}`, icon: "layers" });
-    const command = withVariant(run, this.variant(root, run));
+    const command = withVariant(run, this.variant(root, run), this.variantIds(run));
     if (command) nodes.push({ kind: "step", label: command, icon: "play", tooltip: `${command}\n\nin ${run.cwd}` });
     else if (run.reason) nodes.push({ kind: "step", label: run.reason, icon: "warning" });
     return nodes;
@@ -365,7 +414,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         const md = new vscode.MarkdownString(undefined, true);
         md.appendMarkdown(`**${r.name}**${selected ? " (selected)" : ""}\n\n`);
         if (r.before?.length) md.appendMarkdown(`Before launch: ${r.before.map((b) => b.label).join(" → ")}\n\n`);
-        md.appendCodeblock(withVariant(r, variant) ?? r.reason ?? "", "sh");
+        md.appendCodeblock(withVariant(r, variant, this.variantIds(r)) ?? r.reason ?? "", "sh");
         item.tooltip = md;
         item.command = { command: "changesWorkbench.apps.select", title: "Select", arguments: [node] };
         item.contextValue = [
@@ -384,6 +433,11 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   }
 
   // ── Build variants (Android Studio's Build Variants: one per app module) ─────────────────
+  /** Variant → application ID, read with the variants. */
+  private variantIds(run: RunConfiguration) {
+    const ids = run.android && this.context.workspaceState.get<Record<string, string> | string[]>(`variantIds:${run.android.module}`);
+    return ids && !Array.isArray(ids) ? ids : undefined;
+  }
   private cachedVariants(run: RunConfiguration) {
     return run.android?.variants ? this.context.workspaceState.get<string[]>(`variants:${run.android.module}`) : undefined;
   }
@@ -641,7 +695,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       return;
     }
     if (mode === "run") {
-      const command = withVariant(run, variant);
+      const command = withVariant(run, variant, this.variantIds(run));
       if (!command) throw new Error(run.reason ?? `'${run.name}' cannot run here.`);
       await this.execute(root, run.name, plan(run, all, { command, cwd: run.cwd, env: { ...run.env } }), env);
       return;

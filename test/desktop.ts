@@ -321,6 +321,9 @@ export async function run() {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(root, "README.md")));
     await api.vcs.showCounts();
     assert.equal(api.vcs.pullStatus.text, "$(arrow-down) 1");
+    // Pull and Push sit right after the branch (SCM's items are at 10000), Git's own sync is hidden.
+    assert.ok(api.vcs.pullStatus.priority > 9999 && api.vcs.pullStatus.priority < 10000);
+    assert.equal(vscode.workspace.getConfiguration("git").get("enableStatusBarSync"), false);
     const before = (await repo.read(true)).head;
     void vscode.commands.executeCommand("changesWorkbench.git.update");
     await until(async () => (await repo.read(true)).head !== before && (await fs.stat(path.join(root, "Incoming.kt")).catch(() => undefined)), 60000);

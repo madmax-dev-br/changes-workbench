@@ -13,6 +13,8 @@ import {
   resolveRun,
   resolveRuns,
   withVariant,
+  installWithVariant,
+  gradleSync,
   type BuildModule,
   mavenDebug,
 } from "../src/host/runs";
@@ -329,6 +331,12 @@ test("detects Android app modules in separate Gradle builds below the repository
     withVariant(byName.app, "release"),
     "./gradlew --init-script /store/run.gradle --no-configuration-cache :app:changesWorkbenchAndroidRun -PcwProject=:app -PcwVariant=release",
   );
+  // Once the variants are read, the project's own install task, then adb launches the variant.
+  assert.match(
+    withVariant(byName.app, "release", { release: "dev.mobile.app" })!,
+    /^\.\/gradlew :app:installRelease && \S*adb shell monkey --pct-syskeys 0 -p dev\.mobile\.app -c android\.intent\.category\.LAUNCHER 1$/,
+  );
+  assert.equal(installWithVariant(byName.app, "release"), "./gradlew :app:installRelease");
   assert.equal(buildCommand(byName.app, "release"), "./gradlew :app:assembleRelease");
   assert.equal(byName.app.android!.applicationId, "dev.mobile.app.debug");
   assert.equal(buildCommand(byName.app), "./gradlew :app:assembleDebug");
@@ -345,6 +353,16 @@ test("detects Android app modules in separate Gradle builds below the repository
     withVariant(byName.shop, "hmgDebug"),
     `${byName.shop.command} -PcwVariant=hmgDebug`,
   );
+  assert.match(
+    withVariant(byName.shop, "hmgDebug", { hmgDebug: "dev.shop.hmg" })!,
+    /^\.\/gradlew :shop:installHmgDebug && \S*adb shell monkey .* -p dev\.shop\.hmg /,
+  );
+  assert.equal(installWithVariant(byName.shop, "hmgDebug"), "./gradlew :shop:installHmgDebug");
+  // An activity is started by name; no launch installs only.
+  const withActivity = { ...byName.shop, android: { ...byName.shop.android!, activity: ".Main" } };
+  assert.match(withVariant(withActivity, "hmgDebug", { hmgDebug: "dev.shop.hmg" })!, / shell am start -n dev\.shop\.hmg\/\.Main$/);
+  const installOnly = { ...byName.shop, android: { ...byName.shop.android!, launch: false } };
+  assert.equal(withVariant(installOnly, "hmgDebug", { hmgDebug: "dev.shop.hmg" }), "./gradlew :shop:installHmgDebug");
   assert.equal(
     buildCommand(byName.shop, "hmgDebug"),
     "./gradlew :shop:assembleHmgDebug",
@@ -482,4 +500,18 @@ test("Maven configurations debug where their code runs", () => {
   // Skipped tests, exec:java and other plugins run inside Maven.
   assert.deepEqual(mavenDebug(mvn, ["clean", "package"], "-DskipTests"), { kind: "env", key: "MAVEN_OPTS" });
   assert.deepEqual(mavenDebug(mvn, ["compile", "exec:java"]), { kind: "env", key: "MAVEN_OPTS" });
+});
+
+test("Gradle sync generates the sources of each Android app's variant, like Android Studio", () => {
+  const modules = [
+    gradleModule("app", { android: true }),
+    gradleModule("shop", { android: true, flavors: true }),
+    gradleModule("lib"),
+    gradleModule("tv", { android: true, flavors: true }),
+  ];
+  const steps = gradleSync(modules, (m) => (m.dir.endsWith("shop") ? "hmgDebug" : undefined), (f) => f === path.join(root, "gradlew"));
+  assert.deepEqual(steps, [
+    { label: "Gradle sync: shop", cwd: root, command: "./gradlew :app:generateDebugSources :shop:generateHmgDebugSources" },
+  ]);
+  assert.equal(gradleSync([gradleModule("lib")], () => undefined, none)[0].command, "gradle help");
 });
