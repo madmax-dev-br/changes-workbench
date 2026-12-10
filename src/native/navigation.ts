@@ -277,7 +277,14 @@ export class Navigation implements vscode.DefinitionProvider, vscode.HoverProvid
       const hit = await this.findInLibraries(r.nav.library, true);
       return hit && this.libraryLocation(hit);
     }
+    // A guess (same name, not type-checked) only adds noise next to a language server's answer.
+    if (r.nav.confidence === "candidate" && this.languageServer(doc.languageId)) return;
     return r.nav.candidates.map((s) => this.location(r.folder, s));
+  }
+  private languageServer(language: string) {
+    return (language === "java" ? ["redhat.java", "oracle.oracle-java"] : ["fwcd.kotlin", "jetbrains.kotlin"]).some(
+      (id) => vscode.extensions.getExtension(id)?.isActive,
+    );
   }
   /** Library sources and SDK files: not part of a workspace folder. */
   private outsideProject(doc: vscode.TextDocument) {

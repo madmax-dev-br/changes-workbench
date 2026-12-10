@@ -356,3 +356,25 @@ test("enum entries, nested types and names qualified with their package navigate
   const self = await nav.resolve("app/Tab.kt", tab, 2, tab.split("\n")[2].indexOf("CART") + 1);
   assert.equal(self.confidence, "local");
 });
+test("a cancelled ⌘-hover leaves its work to the click at the same place", async (t) => {
+  const { root, nav } = await setup();
+  t.after(async () => {
+    nav.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(root, "models"));
+  await fs.writeFile(path.join(root, "models/User.kt"), "package demo.models\nclass User(val name: String)\n");
+  const source = "package demo\nimport demo.models.User\nfun show(user: User) = user\n";
+  // The underline asks, the mouse moves on (cancelled), then the click and the hover ask together.
+  const hover = new AbortController();
+  const first = nav.resolve("Main.kt", source, 2, 16, hover.signal);
+  const click = nav.resolve("Main.kt", source, 2, 16);
+  const tooltip = nav.resolve("Main.kt", source, 2, 16, new AbortController().signal);
+  hover.abort();
+  await assert.rejects(first, /Cancelled/);
+  const [a, b] = await Promise.all([click, tooltip]);
+  assert.equal(a.candidates[0].path, "models/User.kt");
+  assert.equal(b, a);
+  // Each file was parsed once.
+  assert.equal(nav.stats.parses, 2);
+});

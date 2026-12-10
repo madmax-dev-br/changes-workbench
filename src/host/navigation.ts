@@ -112,6 +112,25 @@ export function staticChain(receiver: string, isValue: (name: string) => boolean
   const pkg = k > 0 ? parts.slice(0, k).join(".") : undefined;
   return { pkg, type: parts[k], nested: parts.slice(k + 1) };
 }
+/** The job's answer, or "Cancelled" as soon as this caller's signal aborts (the job goes on). */
+function untilAborted<T>(job: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return job;
+  if (signal.aborted) return Promise.reject(new Error("Cancelled"));
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new Error("Cancelled"));
+    signal.addEventListener("abort", abort, { once: true });
+    job.then(
+      (v) => {
+        signal.removeEventListener("abort", abort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", abort);
+        reject(e);
+      },
+    );
+  });
+}
 export interface IndexedDeclaration {
   path: string;
   type: boolean;
@@ -124,6 +143,8 @@ export class Navigator {
     { resolve: (value: ParsedFile) => void; reject: (e: Error) => void }
   >();
   private answers = new Map<string, Navigation>();
+  private resolving = new Map<string, { promise: Promise<Navigation>; controller: AbortController; waiters: number }>();
+  private parsing = new Map<string, Promise<ParsedFile>>();
   private cache = new Map<string, CacheEntry>();
   private bytes = 0;
   private files?: Promise<string[]>;
@@ -172,43 +193,38 @@ export class Navigator {
     }
     if (Buffer.byteLength(text) > 2 * 1024 * 1024)
       throw new Error("File too large for lightweight navigation");
-    this.start();
-    const id = ++this.nextId;
-    this.stats.parses++;
-    const parsed = await new Promise<ParsedFile>((resolve, reject) => {
-      const cancel = () => {
-        this.pending.delete(id);
-        reject(new Error("Cancelled"));
-      };
-      signal?.addEventListener("abort", cancel, { once: true });
-      this.pending.set(id, {
-        resolve: (v) => {
-          signal?.removeEventListener("abort", cancel);
-          resolve(v);
-        },
-        reject: (e) => {
-          signal?.removeEventListener("abort", cancel);
-          reject(e);
-        },
+    // One parse per file version: a ⌘-hover that was cancelled leaves its parse to the click
+    // that follows, instead of queueing the same work again behind it in the worker.
+    const key = `${file}\0${digest}`;
+    let job = this.parsing.get(key);
+    if (!job) {
+      this.start();
+      const id = ++this.nextId;
+      this.stats.parses++;
+      job = new Promise<ParsedFile>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        this.worker!.postMessage({ id, file, text });
+      }).then((parsed) => {
+        const old = this.cache.get(file);
+        if (old) {
+          this.bytes -= old.bytes;
+          this.cache.delete(file);
+        }
+        const bytes = Buffer.byteLength(text) + JSON.stringify(parsed).length * 2;
+        this.cache.set(file, { digest, parsed, bytes });
+        this.bytes += bytes;
+        while (this.bytes > this.limit && this.cache.size) {
+          const k = this.cache.keys().next().value!;
+          this.bytes -= this.cache.get(k)!.bytes;
+          this.cache.delete(k);
+        }
+        return parsed;
       });
-      this.worker!.postMessage({ id, file, text });
-    });
-    if (signal?.aborted) throw new Error("Cancelled");
-    if (entry) {
-      this.bytes -= entry.bytes;
-      this.cache.delete(file);
+      this.parsing.set(key, job);
+      void job.finally(() => this.parsing.delete(key)).catch(() => {});
     }
-    const bytes = Buffer.byteLength(text) + JSON.stringify(parsed).length * 2;
-    this.cache.set(file, { digest, parsed, bytes });
-    this.bytes += bytes;
-    while (this.bytes > this.limit && this.cache.size) {
-      const key = this.cache.keys().next().value!;
-      this.bytes -= this.cache.get(key)!.bytes;
-      this.cache.delete(key);
-    }
-    return parsed;
+    return untilAborted(job, signal);
   }
-  /** Repository files declaring the types a file imports, matched by file name and package path. */
   async importedFiles(file: string, text: string, signal?: AbortSignal) {
     const parsed = await this.parse(file, text, signal);
     const wanted = new Map<string, string>();
@@ -369,12 +385,42 @@ export class Navigator {
       this.answers.set(key, cached);
       return cached;
     }
-    const result = await this.resolveUncached(file, text, line, column, signal);
-    if (signal?.aborted) throw new Error("Cancelled");
-    this.answers.set(key, result);
-    while (this.answers.size > 256)
-      this.answers.delete(this.answers.keys().next().value!);
-    return result;
+    // The editor asks the same position several times at once (⌘-hover underline, hover, the
+    // click itself): they share one search, which stops only when every one of them gave up.
+    let job = this.resolving.get(key);
+    if (!job) {
+      const controller = new AbortController();
+      const shared = {
+        controller,
+        waiters: 0,
+        promise: this.resolveUncached(file, text, line, column, controller.signal).then((result) => {
+          this.answers.set(key, result);
+          while (this.answers.size > 256)
+            this.answers.delete(this.answers.keys().next().value!);
+          return result;
+        }),
+      };
+      job = shared;
+      this.resolving.set(key, shared);
+      void shared.promise.finally(() => this.resolving.delete(key)).catch(() => {});
+    }
+    const current = job;
+    current.waiters++;
+    const leave = () => {
+      if (--current.waiters <= 0 && !this.answers.has(key)) {
+        current.controller.abort();
+        this.resolving.delete(key);
+      }
+    };
+    signal?.addEventListener("abort", leave, { once: true });
+    try {
+      return await untilAborted(current.promise, signal);
+    } finally {
+      if (!signal?.aborted) {
+        signal?.removeEventListener("abort", leave);
+        current.waiters--;
+      }
+    }
   }
   private async resolveUncached(
     file: string,

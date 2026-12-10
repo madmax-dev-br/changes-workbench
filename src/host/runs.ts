@@ -37,6 +37,11 @@ export interface RunConfiguration {
   before?: BeforeStep[];
   /** How Debug starts it so a debugger can attach (absent: it can only be run). */
   debug?: DebugPlan;
+  /**
+   * A Maven run: the profiles are chosen at run time (see `withProfiles`). `profiles` are the
+   * configuration's own (true: on, false: `!off`), which win over the project's choice.
+   */
+  maven?: { profiles: Record<string, boolean> };
   /** Android app module: the build variant is chosen at run time (see `withVariant`). */
   android?: {
     module: string;
@@ -68,6 +73,8 @@ export interface BeforeStep {
   config?: string;
   /** Why the step is left out: it only exists inside IntelliJ, or the run already does it. */
   skipped?: string;
+  /** A Maven goal: it gets the chosen profiles too. */
+  maven?: boolean;
 }
 /**
  * How Debug starts a configuration: `jvm` replaces `{{JDWP}}` in `command` with a JDWP agent
@@ -349,6 +356,69 @@ export const withVariant = (run: RunConfiguration, variant?: string, ids?: Recor
   return `${install} && ${launchCommand(run, id)}`;
 };
 /** The install command Debug runs for an Android configuration, with its variant. */
+/**
+ * The `-P` list for a Maven run, as IntelliJ's Maven Profiles panel gives it: the project's choice
+ * (`chosen`, true on and false off) with the configuration's own over it. Naming any profile turns
+ * Maven's active-by-default ones off, so those still checked are named too.
+ */
+export function mavenProfileList(own: Record<string, boolean>, chosen: Record<string, boolean>, defaults: string[] = []) {
+  const merged: Record<string, boolean> = { ...chosen, ...own };
+  if (Object.values(merged).some(Boolean)) for (const d of defaults) merged[d] ??= true;
+  return Object.entries(merged).map(([id, on]) => (on ? id : `!${id}`));
+}
+const withP = (command: string, list: string[]) => (list.length ? `${command} -P ${quote(list.join(","))}` : command);
+/** The configuration with the chosen Maven profiles in its commands (run, build, debug, Maven steps). */
+export function withProfiles(run: RunConfiguration, chosen: Record<string, boolean>, defaults: string[] = []): RunConfiguration {
+  if (!run.maven) return run;
+  const list = mavenProfileList(run.maven.profiles, chosen, defaults);
+  if (!list.length) return run;
+  const debug = run.debug && "command" in run.debug ? { ...run.debug, command: withP(run.debug.command, list) } : run.debug;
+  return {
+    ...run,
+    command: run.command && withP(run.command, list),
+    build: run.build && withP(run.build, list),
+    debug,
+    before: run.before?.map((b) => (b.maven && b.command ? { ...b, command: withP(b.command, list) } : b)),
+  };
+}
+export interface MavenProfile {
+  id: string;
+  /** Active without -P: `<activeByDefault>` or settings.xml's `<activeProfiles>`. */
+  byDefault: boolean;
+  /** Where it is declared: a pom.xml or settings.xml. */
+  source: string;
+}
+/** The `<profile>` ids of a pom.xml or settings.xml, and which are active by default. */
+export function parseMavenProfiles(xml: string, source: string): MavenProfile[] {
+  const text = xml.replace(/<!--[\s\S]*?-->/g, "");
+  const active = new Set([...text.matchAll(/<activeProfile>\s*([^<\s]+)\s*<\/activeProfile>/g)].map((m) => m[1]));
+  const out: MavenProfile[] = [];
+  for (const [, body] of text.matchAll(/<profile>([\s\S]*?)<\/profile>/g)) {
+    // Repositories, plugins and executions have ids of their own.
+    const own = body.replace(/<(repositories|pluginRepositories|build|distributionManagement|reporting|dependencies|dependencyManagement|properties|modules)>[\s\S]*?<\/\1>/g, "");
+    const id = own.match(/<id>\s*([^<]+?)\s*<\/id>/)?.[1];
+    if (!id || out.some((p) => p.id === id)) continue;
+    out.push({ id, byDefault: active.has(id) || /<activeByDefault>\s*true\s*<\/activeByDefault>/.test(own), source });
+  }
+  return out;
+}
+/** Every profile of the project's poms and the user's settings.xml, first declaration kept. */
+export async function findMavenProfiles(root: string, settings = path.join(os.homedir(), ".m2", "settings.xml")): Promise<MavenProfile[]> {
+  const modules = (await findModules(root)).filter((m) => m.kind === "maven");
+  const files = [...new Set([path.join(root, "pom.xml"), ...modules.map((m) => path.join(m.dir, "pom.xml"))])];
+  const found = new Map<string, MavenProfile>();
+  for (const file of [...files, settings]) {
+    let xml: string;
+    try {
+      xml = await fs.readFile(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const p of parseMavenProfiles(xml, file === settings ? "settings.xml" : path.relative(root, file) || "pom.xml"))
+      if (!found.has(p.id)) found.set(p.id, p);
+  }
+  return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
 export const installWithVariant = (run: RunConfiguration, variant?: string) =>
   run.debug?.kind === "android"
     ? run.android
@@ -503,11 +573,9 @@ function resolveConfiguration(
       const parameters = find(config, "MavenRunnerParameters") ?? config;
       run.cwd = dir(value(parameters, "workingDirPath"));
       const profiles = option(parameters, "profilesMap");
-      const enabled = profiles
-        ? findAll(profiles, "entry")
-            .filter((e) => e.attrs.value !== "false")
-            .map((e) => e.attrs.key)
-        : [];
+      run.maven = { profiles: {} };
+      for (const e of profiles ? findAll(profiles, "entry") : [])
+        if (e.attrs.key) run.maven.profiles[e.attrs.key] = e.attrs.value !== "false";
       const goals = list(option(parameters, "goals"));
       const cmdOptions = macros(value(parameters, "cmdOptions"));
       // The configuration's own settings, when it doesn't use the project's.
@@ -526,7 +594,6 @@ function resolveConfiguration(
         pom && pom !== "pom.xml" ? `-f ${quote(path.resolve(run.cwd, macros(pom)))}` : "",
         extra,
         ...goals.map(quote),
-        enabled.length ? `-P ${quote(enabled.join(","))}` : "",
         cmdOptions,
       ]
         .filter(Boolean)
@@ -617,6 +684,7 @@ function resolveConfiguration(
       const programArgs = macros(value(config, "PROGRAM_PARAMETERS"));
       const vmArgs = macros(value(config, "VM_PARAMETERS"));
       if (module.kind === "maven") {
+        run.maven = { profiles: {} };
         run.cwd = module.dir;
         run.build = `${wrapper(ctx, module.dir, "mvnw", "mvn")} compile`;
         run.env = { ...ctx.mavenEnv, ...run.env };
@@ -729,6 +797,7 @@ function beforeStep(
         cwd,
         command: `${wrapper(ctx, cwd, "mvnw", "mvn")} -f ${quote(pom)} ${goal}`,
         env: ctx.mavenEnv,
+        maven: true,
         skipped: goal ? undefined : "No Maven goal given.",
       };
     }

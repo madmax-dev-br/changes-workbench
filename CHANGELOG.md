@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0
+
+- **Maven profiles**, as in IntelliJ's Maven tool window: the profiles of every `pom.xml` and of `~/.m2/settings.xml` are listed under **Maven Profiles** at the top of Run Configurations, and in the status bar beside ▶ when a Maven configuration is selected (Android apps show their build variant there instead). Check the ones you want; Run, Debug, Build and the Maven "Before launch" steps pass them with `-P`. A configuration's own profiles (its Profiles field in IntelliJ) win over the choice, and profiles you uncheck are passed as `!name`. Profiles active by default stay on when others are named.
+- **⌘-click goes to the declaration as reliably as Go to Definition.** Holding ⌘ while moving the mouse asked for the declaration under every word; each cancelled request kept the parser busy, and the click waited behind them, sometimes long enough to look like nothing happened. Requests for the same place now share one search, a cancelled one leaves its work to the click, and a file is parsed once per version.
+- With a Java or Kotlin language server active, ⌘-click no longer adds same-name guesses next to its answer.
+
 ## 2.2.6
 
 - **Find Usages, ⌘-click and Go to Declaration search the whole project again.** One folder ripgrep could not read (a root-owned build folder, a protected or network folder, a file deleted mid-search) made every search come back empty at once. The matches found everywhere else are now kept.

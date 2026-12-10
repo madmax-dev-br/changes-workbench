@@ -20,14 +20,17 @@ import {
   buildCommand,
   defaultVariant,
   gradleSync,
+  findMavenProfiles,
   findModules,
   installWithVariant,
   loadRuns,
   parseBuildOnly,
   parseVariants,
   readApplicationIds,
+  withProfiles,
   withVariant,
   type BuildModule,
+  type MavenProfile,
   type RunConfiguration,
 } from "../host/runs";
 import type { Devices } from "./devices";
@@ -39,6 +42,7 @@ type Node =
   | { kind: "root"; root: string }
   | { kind: "app"; root: string; run: RunConfiguration }
   | { kind: "more"; root: string; runs: RunConfiguration[] }
+  | { kind: "profiles"; root: string; profiles: MavenProfile[] }
   | { kind: "step"; label: string; detail?: string; icon: string; tooltip?: string }
   | { kind: "message"; text: string };
 interface Usage {
@@ -81,11 +85,13 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private modules = new Map<string, Promise<BuildModule[]>>();
   private executions = new Map<string, vscode.TaskExecution>();
   private variantLoads = new Map<string, Promise<string[]>>();
+  private profileLists = new Map<string, Promise<MavenProfile[]>>();
   private filter = "";
   private subs: vscode.Disposable[] = [];
   private runStatus = vscode.window.createStatusBarItem("changesWorkbench.run", vscode.StatusBarAlignment.Left, 100);
   private debugStatus = vscode.window.createStatusBarItem("changesWorkbench.debug", vscode.StatusBarAlignment.Left, 99);
   private variantStatus = vscode.window.createStatusBarItem("changesWorkbench.variant", vscode.StatusBarAlignment.Left, 99.5);
+  private profileStatus = vscode.window.createStatusBarItem("changesWorkbench.mavenProfiles", vscode.StatusBarAlignment.Left, 99.5);
   private syncStatus = vscode.window.createStatusBarItem("changesWorkbench.gradleSync", vscode.StatusBarAlignment.Left, 100.5);
   private syncing = false;
   private log = vscode.window.createOutputChannel("Changes Workbench", { log: true });
@@ -99,6 +105,8 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     this.debugStatus.name = "Debug configuration";
     this.variantStatus.name = "Build variant";
     this.variantStatus.command = "changesWorkbench.selectVariant";
+    this.profileStatus.name = "Maven profiles";
+    this.profileStatus.command = "changesWorkbench.selectProfiles";
     this.debugStatus.text = "$(debug-alt)";
     this.syncStatus.name = "Sync Project with Gradle Files";
     this.syncStatus.text = "$(sync)";
@@ -120,6 +128,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       this.emitter,
       this.runStatus,
       this.variantStatus,
+      this.profileStatus,
       this.debugStatus,
       this.syncStatus,
       this.log,
@@ -135,6 +144,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       vscode.commands.registerCommand("changesWorkbench.selectRun", safe(() => this.pick())),
       vscode.commands.registerCommand("changesWorkbench.apps.select", safe((n: Node) => this.select(n))),
       vscode.commands.registerCommand("changesWorkbench.selectVariant", safe((n?: Node) => this.pickVariant(n))),
+      vscode.commands.registerCommand("changesWorkbench.selectProfiles", safe((n?: Node, ids?: string[]) => this.pickProfiles(n, ids))),
       vscode.commands.registerCommand("changesWorkbench.apps.filter", safe(() => this.askFilter())),
       vscode.commands.registerCommand("changesWorkbench.apps.clearFilter", () => this.setFilter("")),
       vscode.commands.registerCommand("changesWorkbench.apps.refresh", safe(() => this.reloadAll())),
@@ -189,6 +199,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
           this.configs.set(root, runs);
           await this.context.workspaceState.update(`apps:${root}`, runs);
           this.modules.delete(root);
+          this.profileLists.delete(root);
           if (runs.some((r) => r.android)) {
             this.devices.setAdb(findAdb([...new Set(runs.filter((r) => r.android).map((r) => r.cwd))]));
             this.devices.start();
@@ -302,7 +313,12 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       void vscode.commands.executeCommand("setContext", "changesWorkbench.hasGradle", gradle);
       if (gradle) this.syncStatus.show();
       else this.syncStatus.hide();
-      if (!total || !sel) this.variantStatus.hide();
+      const maven = [...this.configs.values()].some((runs) => runs.some((r) => r.maven));
+      void vscode.commands.executeCommand("setContext", "changesWorkbench.hasMaven", maven);
+      if (!total || !sel) {
+        this.variantStatus.hide();
+        this.profileStatus.hide();
+      }
       if (!total) {
         this.runStatus.hide();
         this.debugStatus.hide();
@@ -324,13 +340,25 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
           this.variantStatus.tooltip = `Build variant of ${path.basename(sel.run.android.module)}: ${shown}. Run, Debug and Build use it. Click to change.`;
           this.variantStatus.show();
         } else this.variantStatus.hide();
+        // Maven: IntelliJ's Profiles panel, one click away.
+        if (sel.run.maven) {
+          const run = sel.run;
+          const root = sel.root;
+          void this.profiles(root).then((all) => {
+            const list = this.profileList(root, run, all);
+            this.profileStatus.text = `$(layers) ${list.length ? list.join(", ") : "No profiles"}`;
+            this.profileStatus.tooltip = `Maven profiles of ${path.basename(root)}: ${list.length ? `-P ${list.join(",")}` : "none chosen"}. Run, Debug and Build use them. Click to change.`;
+            this.profileStatus.show();
+          });
+        } else this.profileStatus.hide();
         this.runStatus.command = "changesWorkbench.run";
         const md = new vscode.MarkdownString(undefined, true);
-        md.isTrusted = { enabledCommands: ["changesWorkbench.selectRun", "changesWorkbench.build", "changesWorkbench.selectVariant"] };
+        md.isTrusted = { enabledCommands: ["changesWorkbench.selectRun", "changesWorkbench.build", "changesWorkbench.selectVariant", "changesWorkbench.selectProfiles"] };
         md.appendMarkdown(`**${running ? "Rerun" : "Run"} ${sel.run.name}**\n\n`);
         md.appendMarkdown(`[$(list-selection) Change](command:changesWorkbench.selectRun)`);
         if (sel.run.build) md.appendMarkdown(` · [$(tools) Build](command:changesWorkbench.build)`);
         if (sel.run.android) md.appendMarkdown(` · [$(versions) Build Variant](command:changesWorkbench.selectVariant)`);
+        if (sel.run.maven) md.appendMarkdown(` · [$(layers) Maven Profiles](command:changesWorkbench.selectProfiles)`);
         this.runStatus.tooltip = md;
         this.debugStatus.tooltip = sel.run.debug ? `Debug ${sel.run.name}` : "Attach debugger to a running app or JVM";
         this.debugStatus.command = sel.run.debug ? "changesWorkbench.debug" : "changesWorkbench.attachDebugger";
@@ -355,6 +383,13 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     return [];
   }
   private async apps(root: string): Promise<Node[]> {
+    const nodes = await this.appNodes(root);
+    const runs = this.configs.get(root) ?? [];
+    if (!runs.some((r) => r.maven)) return nodes;
+    const profiles = await this.profiles(root);
+    return profiles.length ? [{ kind: "profiles", root, profiles }, ...nodes] : nodes;
+  }
+  private async appNodes(root: string): Promise<Node[]> {
     const runs = this.configs.get(root) ?? (await this.load(root));
     if (!runs.length) return [{ kind: "message", text: "No run configurations (.run/*.xml) or Android apps found." }];
     if (this.filter) {
@@ -371,7 +406,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   /** What ▶ will do, step by step: IntelliJ's "Before launch" list plus the run itself. */
   private steps(root: string, run: RunConfiguration): Node[] {
     const nodes: Node[] = [];
-    for (const step of run.before ?? [])
+    for (const step of this.profiled(root, run).before ?? [])
       nodes.push({
         kind: "step",
         label: step.label,
@@ -380,7 +415,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         tooltip: step.skipped ?? step.command,
       });
     if (run.compound) nodes.push({ kind: "step", label: `Starts: ${run.compound.join(", ")}`, icon: "layers" });
-    const command = withVariant(run, this.variant(root, run), this.variantIds(run));
+    const command = withVariant(this.profiled(root, run), this.variant(root, run), this.variantIds(run));
     if (command) nodes.push({ kind: "step", label: command, icon: "play", tooltip: `${command}\n\nin ${run.cwd}` });
     else if (run.reason) nodes.push({ kind: "step", label: run.reason, icon: "warning" });
     return nodes;
@@ -395,6 +430,17 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       case "message": {
         const item = new vscode.TreeItem(node.text);
         item.iconPath = new vscode.ThemeIcon("info");
+        return item;
+      }
+      case "profiles": {
+        const list = this.profileList(node.root, undefined, node.profiles);
+        const item = new vscode.TreeItem("Maven Profiles");
+        item.id = `profiles:${node.root}`;
+        item.description = list.length ? list.join(", ") : "none";
+        item.iconPath = new vscode.ThemeIcon("layers");
+        item.tooltip = `${node.profiles.map((p) => `${p.id} (${p.source}${p.byDefault ? ", active by default" : ""})`).join("\n")}\n\nClick to choose the profiles Maven runs use.`;
+        item.command = { command: "changesWorkbench.selectProfiles", title: "Maven Profiles", arguments: [node] };
+        item.contextValue = "profiles";
         return item;
       }
       case "more": {
@@ -430,7 +476,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         const md = new vscode.MarkdownString(undefined, true);
         md.appendMarkdown(`**${r.name}**${selected ? " (selected)" : ""}\n\n`);
         if (r.before?.length) md.appendMarkdown(`Before launch: ${r.before.map((b) => b.label).join(" → ")}\n\n`);
-        md.appendCodeblock(withVariant(r, variant, this.variantIds(r)) ?? r.reason ?? "", "sh");
+        md.appendCodeblock(withVariant(this.profiled(node.root, r), variant, this.variantIds(r)) ?? r.reason ?? "", "sh");
         item.tooltip = md;
         item.command = { command: "changesWorkbench.apps.select", title: "Select", arguments: [node] };
         item.contextValue = [
@@ -440,6 +486,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
           r.build && "buildable",
           running && "running",
           r.android && "variants",
+          r.maven && "profiles",
         ]
           .filter(Boolean)
           .join(".");
@@ -543,6 +590,79 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       return this.pickVariant(n);
     }
     await this.context.workspaceState.update(this.variantKey(sel.root, sel.run), picked.variant);
+    this.emitter.fire(undefined);
+    this.updateStatus();
+  }
+
+  // ── Maven profiles (IntelliJ's Maven tool window › Profiles: one choice per project) ─────
+  private profiles(root: string) {
+    let job = this.profileLists.get(root);
+    if (!job) {
+      job = findMavenProfiles(root).then(
+        (found) => {
+          this.profileCache.set(root, found);
+          return found;
+        },
+        (e) => {
+          this.log.error(`Maven profiles of ${root}: ${errorMessage(e)}`);
+          return [] as MavenProfile[];
+        },
+      );
+      this.profileLists.set(root, job);
+    }
+    return job;
+  }
+  /** Profiles turned on (true) or off (false) by hand; the others follow the poms. */
+  private chosenProfiles(root: string) {
+    return this.context.workspaceState.get<Record<string, boolean>>(`mavenProfiles:${root}`, {});
+  }
+  private defaults(all?: MavenProfile[]) {
+    return (all ?? []).filter((p) => p.byDefault).map((p) => p.id);
+  }
+  /** The `-P` list a run gets: what is shown in the tree and status bar. */
+  private profileList(root: string, run: RunConfiguration | undefined, all?: MavenProfile[]) {
+    const own = run?.maven?.profiles ?? {};
+    const chosen = this.chosenProfiles(root);
+    const merged: Record<string, boolean> = { ...chosen, ...own };
+    for (const d of this.defaults(all)) merged[d] ??= true;
+    return Object.entries(merged).map(([id, on]) => (on ? id : `!${id}`)).filter((p) => !p.startsWith("!"));
+  }
+  /** The configuration with the chosen profiles in its commands. */
+  private profiled(root: string, run: RunConfiguration) {
+    if (!run.maven) return run;
+    const all = this.profileCache.get(root);
+    return withProfiles(run, this.chosenProfiles(root), this.defaults(all));
+  }
+  private profileCache = new Map<string, MavenProfile[]>();
+  /** `ids` checks those profiles without asking (for scripts and keybindings). */
+  private async pickProfiles(n?: Node, ids?: string[]) {
+    const root = n && "root" in n ? n.root : (await this.selection())?.root ?? (await this.repos.active())?.root;
+    if (!root) return;
+    this.profileLists.delete(root);
+    const all = await this.profiles(root);
+    if (!all.length) {
+      void vscode.window.showInformationMessage(`No Maven profiles in the pom.xml files of ${path.basename(root)} or in ~/.m2/settings.xml.`);
+      return;
+    }
+    const chosen = this.chosenProfiles(root);
+    type Item = vscode.QuickPickItem & { profile: MavenProfile };
+    const items: Item[] = all.map((p) => ({
+      label: p.id,
+      description: [p.source, p.byDefault && "active by default"].filter(Boolean).join(" · "),
+      picked: chosen[p.id] ?? p.byDefault,
+      profile: p,
+    }));
+    const picked = ids ? items.filter((i) => ids.includes(i.profile.id)) : await vscode.window.showQuickPick<Item>(items, {
+      title: `Maven Profiles · ${path.basename(root)}`,
+      placeHolder: "Run, Debug and Build pass the checked profiles (-P), as IntelliJ does",
+      canPickMany: true,
+      matchOnDescription: true,
+    });
+    if (!picked) return;
+    const on = new Set(picked.map((i) => i.profile.id));
+    const next: Record<string, boolean> = {};
+    for (const p of all) if (on.has(p.id) !== p.byDefault) next[p.id] = on.has(p.id);
+    await this.context.workspaceState.update(`mavenProfiles:${root}`, next);
     this.emitter.fire(undefined);
     this.updateStatus();
   }
@@ -679,6 +799,10 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     // Always run what is on disk now.
     const fresh = (await this.load(sel.root, seen.size === 0)).find((r) => r.name === sel!.run.name);
     if (fresh) sel = { root: sel.root, run: fresh };
+    if (sel.run.maven) {
+      await this.profiles(sel.root);
+      sel = { root: sel.root, run: this.profiled(sel.root, sel.run) };
+    }
     const { root, run } = sel;
     await this.used(root, run.name);
     this.updateStatus();
@@ -709,7 +833,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       if (choice === "Change Variant") await this.pickVariant({ kind: "app", root, run });
       return;
     }
-    const all = this.configs.get(root) ?? [];
+    const all = (this.configs.get(root) ?? []).map((r) => this.profiled(root, r));
     const env: Record<string, string> = {};
     let device;
     if (run.android) {

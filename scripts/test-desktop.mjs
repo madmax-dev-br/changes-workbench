@@ -96,10 +96,15 @@ await fs.writeFile(path.join(forks, "Fork.java"), 'public class Fork { public st
 await fs.writeFile(
   path.join(forks, "mvnw"),
   `#!/bin/sh
+echo "$@" > args.txt
 for arg in "$@"; do case "$arg" in -Dmaven.surefire.debug=*) agent="\${arg#-Dmaven.surefire.debug=}" ;; esac; done
 java $agent Fork.java core && java $agent Fork.java app
 `,
   { mode: 0o755 },
+);
+await fs.writeFile(
+  path.join(forks, "pom.xml"),
+  "<project><profiles><profile><id>fast</id><activation><activeByDefault>true</activeByDefault></activation></profile><profile><id>ci</id></profile></profiles></project>\n",
 );
 await fs.writeFile(
   path.join(fixture, ".run/Maven tests.run.xml"),

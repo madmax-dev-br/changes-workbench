@@ -139,7 +139,7 @@ export async function run() {
     });
     assert.equal(out, "prepare\nmain\n");
     // The configuration used becomes the selected one and moves up.
-    const again = await api.apps.getChildren();
+    const again = (await api.apps.getChildren()).filter((n: any) => n.kind === "app");
     assert.equal(again[0].run.name, "Hello");
   });
 
@@ -174,6 +174,22 @@ export async function run() {
     assert.equal(ran, "core\napp\n");
     assert.equal(ports.length, 2);
     assert.equal(ports[0], ports[1]);
+  });
+
+  await check("Maven profiles: listed from the poms, chosen once, passed to the run", async () => {
+    const top = await until(async () => {
+      const all = await api.apps.getChildren();
+      return all.find((n: any) => n.kind === "profiles") && all;
+    });
+    const node = top.find((n: any) => n.kind === "profiles");
+    assert.deepEqual(node.profiles.map((p: any) => p.id), ["ci", "fast"]);
+    assert.equal(api.apps.getTreeItem(node).description, "fast");
+    await vscode.commands.executeCommand("changesWorkbench.selectProfiles", node, ["ci", "fast"]);
+    const maven = top.find((n: any) => n.run?.name === "Maven tests") ?? (await api.apps.getChildren(top.find((n: any) => n.kind === "more"))).find((n: any) => n.run?.name === "Maven tests");
+    await fs.rm(path.join(root, "forks/args.txt"), { force: true });
+    await vscode.commands.executeCommand("changesWorkbench.run", maven);
+    const args = await until(async () => (await fs.readFile(path.join(root, "forks/args.txt"), "utf8").catch(() => "")) || undefined, 60000);
+    assert.equal(args.trim(), "test -P ci,fast");
   });
 
   await check("Cmd+click, hover, usages and Search Everywhere in Kotlin", async () => {

@@ -2,7 +2,7 @@
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
   "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
-  "version": "2.2.6",
+  "version": "2.3.0",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -349,6 +349,12 @@
         "icon": "$(versions)"
       },
       {
+        "command": "changesWorkbench.selectProfiles",
+        "title": "Select Maven Profiles…",
+        "category": "Changes",
+        "icon": "$(layers)"
+      },
+      {
         "command": "changesWorkbench.apps.filter",
         "title": "Filter Apps…",
         "category": "Changes",
@@ -566,6 +572,11 @@
           "group": "navigation@0"
         },
         {
+          "command": "changesWorkbench.selectProfiles",
+          "when": "view == changesWorkbench.apps && changesWorkbench.hasMaven",
+          "group": "navigation@0"
+        },
+        {
           "command": "changesWorkbench.selectRun",
           "when": "view == changesWorkbench.apps",
           "group": "navigation@1"
@@ -755,6 +766,11 @@
         {
           "command": "changesWorkbench.selectVariant",
           "when": "view == changesWorkbench.apps && viewItem =~ /\\.variants/",
+          "group": "2_config@1"
+        },
+        {
+          "command": "changesWorkbench.selectProfiles",
+          "when": "view == changesWorkbench.apps && viewItem =~ /\\.profiles/",
           "group": "2_config@1"
         },
         {
@@ -1007,6 +1023,10 @@
         {
           "command": "changesWorkbench.selectVariant",
           "when": "changesWorkbench.androidRun"
+        },
+        {
+          "command": "changesWorkbench.selectProfiles",
+          "when": "changesWorkbench.hasMaven"
         },
         {
           "command": "changesWorkbench.searchEverywhere.nextTab",

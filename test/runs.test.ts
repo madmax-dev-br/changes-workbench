@@ -7,6 +7,9 @@ import {
   buildCommand,
   defaultVariant,
   loadRuns,
+  mavenProfileList,
+  parseMavenProfiles,
+  withProfiles,
   parseBuildOnly,
   parseVariants,
   resolveRun,
@@ -70,8 +73,30 @@ test("falls back to the tool on PATH and reads Maven goals and profiles", () => 
     { exists: none },
   )!;
   assert.equal(run.cwd, path.join(root, "server"));
-  assert.equal(run.command, "mvn clean package -P prod -DskipTests");
+  assert.equal(run.command, "mvn clean package -DskipTests");
+  assert.deepEqual(run.maven, { profiles: { prod: true, dev: false } });
+  // Its own profiles win over the project's choice; naming one keeps the default ones on.
+  assert.equal(withProfiles(run, {}).command, "mvn clean package -DskipTests -P 'prod,!dev'");
+  assert.equal(withProfiles(run, { dev: true, local: true, prod: false }).command, "mvn clean package -DskipTests -P '!dev,local,prod'");
+  assert.deepEqual(mavenProfileList({}, { ci: true }, ["base"]), ["ci", "base"]);
+  assert.deepEqual(mavenProfileList({}, {}, ["base"]), []);
+  assert.deepEqual(mavenProfileList({}, { base: false }, ["base"]), ["!base"]);
   assert.deepEqual(run.env, {});
+});
+
+test("reads the profiles of the poms and settings.xml", () => {
+  const pom = `<project><!-- <profile><id>old</id></profile> -->
+  <profiles>
+    <profile><id>dev</id><activation><activeByDefault>true</activeByDefault></activation>
+      <repositories><repository><id>snapshots</id></repository></repositories></profile>
+    <profile><build><plugins/></build><id>prod</id></profile>
+  </profiles></project>`;
+  assert.deepEqual(parseMavenProfiles(pom, "pom.xml"), [
+    { id: "dev", byDefault: true, source: "pom.xml" },
+    { id: "prod", byDefault: false, source: "pom.xml" },
+  ]);
+  const settings = "<settings><profiles><profile><id>nexus</id></profile></profiles><activeProfiles><activeProfile>nexus</activeProfile></activeProfiles></settings>";
+  assert.deepEqual(parseMavenProfiles(settings, "settings.xml"), [{ id: "nexus", byDefault: true, source: "settings.xml" }]);
 });
 
 test("runs shell scripts, inline shell text, npm scripts and compounds", () => {
