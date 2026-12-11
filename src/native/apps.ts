@@ -372,7 +372,9 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     if (repo) this.repos.choose(repo);
     this.updateStatus();
     this.emitter.fire(undefined);
-    if (n.run.android?.flavors && !this.cachedVariants(n.run)) void this.loadVariants(n.run).catch(() => {});
+    // Flavors may live outside the module's build file (a convention plugin, `apply from`): only
+    // the module's own tasks tell, so they are read before `debug` is assumed.
+    if (n.run.android && !this.cachedVariants(n.run)) void this.loadVariants(n.run).catch(() => {});
   }
   private updateStatus() {
     void this.selection().then((sel) => {
@@ -895,7 +897,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       }
       return;
     }
-    if (run.android?.flavors && !this.cachedVariants(run)) await this.loadVariants(run).catch(() => {});
+    if (run.android && !this.cachedVariants(run)) await this.loadVariants(run).catch(() => {});
     let variant = this.variant(root, run);
     if (run.android?.flavors && !variant) {
       await this.pickVariant({ kind: "app", root, run });

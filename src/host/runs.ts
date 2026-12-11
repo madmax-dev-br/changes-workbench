@@ -1010,8 +1010,12 @@ gradle.projectsEvaluated { g ->
     def variant = wanted[p.projectDir.canonicalPath]
     if (variant == null) return
     def name = "generate\${variant.capitalize()}Sources"
-    if (p.tasks.names.contains(name)) sync.configure { dependsOn(p.tasks.named(name)) }
-    else logger.warn("Changes Workbench sync: \${p.path} has no task \${name}")
+    // Flavors the extension could not see (a convention plugin): \`debug\` means the first flavor's
+    // debug, as Android Studio picks it, never Gradle's ambiguous abbreviation.
+    if (!p.tasks.names.contains(name))
+      name = p.tasks.names.findAll { it ==~ /generate\\w+Sources/ && it.endsWith("\${variant.capitalize()}Sources") && !(it ==~ /.*(Test|AndroidTest|UnitTest|TestFixtures)Sources/) }.sort().find { true }
+    if (name) sync.configure { dependsOn(p.tasks.named(name)) }
+    else logger.warn("Changes Workbench sync: \${p.path} has no sources task for \${variant}")
   }
 }
 `;

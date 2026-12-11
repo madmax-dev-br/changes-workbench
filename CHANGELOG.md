@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.3
+
+- **No more "ambiguous" task errors on Android apps whose flavors are declared outside the module's build file** (a convention plugin in `build-logic`, `apply from: "flavors.gradle"`). The extension did not see those flavors and asked Gradle for `installDebug` or `generateDebugSources`, which Gradle refuses as an ambiguous abbreviation of `installDevDebug`, `installProdDebug`… Run, Debug and Build now read every Android app's variants from its own tasks before the first run (once, then remembered), and Sync picks the first flavor's variant, as Android Studio does, when the exact task does not exist.
+
 ## 2.3.2
 
 - **Gradle sync runs the project's real tasks.** It used to guess each module's Gradle path from its folder, so it failed on projects whose `settings.gradle` maps a module to another folder (`project(":app").projectDir = …`), has build files in folders it does not include, or keeps convention plugins in `build-logic` (they mention `android.application` and looked like apps). Sync now runs one `changesWorkbenchSync` task through an init script: Gradle finds each app module by its folder and generates the chosen variant's sources only where that task exists. Builds that another build includes (`includeBuild("build-logic")`) are synced through it instead of on their own.
