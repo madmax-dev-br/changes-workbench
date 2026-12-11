@@ -9,6 +9,10 @@ import {
   loadRuns,
   mavenProfileList,
   parseMavenProfiles,
+  findMavenProfiles,
+  parseAllProfiles,
+  mergeProfiles,
+  mavenSync,
   withProfiles,
   parseBuildOnly,
   parseVariants,
@@ -225,7 +229,7 @@ test("finds a Kotlin main class's module from its source file, or uses Maven exe
     root,
     {
       exists: none,
-      modules: [{ ...gradleModule("api"), kind: "maven", ideName: "api" }],
+      modules: [{ ...gradleModule("api"), kind: "maven", ideName: "api", buildRoot: path.join(root, "api") }],
     },
   )!;
   assert.equal(maven.cwd, path.join(root, "api"));
@@ -558,4 +562,82 @@ test("finds .run files in every module and matches Android modules by their Grad
   assert.equal(byName["App Hmg"].command, "./gradlew :app:installDebug && adb shell monkey --pct-syskeys 0 -p dev.app -c android.intent.category.LAUNCHER 1".replace("adb", byName["App Hmg"].android!.adb!));
   assert.equal(byName["App Hmg"].cwd, path.join(dir, "mobile"));
   assert.match(byName.Pay.command!, /^\.\/gradlew :feature:pay:installDebug /);
+});
+
+test("multi-module Maven: one reactor, modules by artifactId, inherited profiles, siblings installed", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "changes-maven-reactor-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const write = async (file: string, text: string) => {
+    await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await fs.writeFile(path.join(dir, file), text);
+  };
+  const parent = (id: string) => `<parent><groupId>com.acme</groupId><artifactId>${id}</artifactId><version>1.0</version></parent>`;
+  await write("mvnw", "#!/bin/sh\n");
+  await write(
+    "pom.xml",
+    `<project><parent><groupId>com.corp</groupId><artifactId>corp-parent</artifactId><version>7</version></parent><groupId>com.acme</groupId><artifactId>acme</artifactId><version>1.0</version>
+    <modules><module>common</module><module>services</module></modules>
+    <profiles><profile><id>dev</id><activation><activeByDefault>true</activeByDefault></activation></profile></profiles></project>`,
+  );
+  await write("common/pom.xml", `<project>${parent("acme")}<artifactId>acme-common</artifactId></project>`);
+  await write("services/pom.xml", `<project>${parent("acme")}<artifactId>services</artifactId><modules><module>deep/a/b/c/d/e/user-api</module></modules></project>`);
+  // Deeper than the folder scan goes: found through <modules>.
+  await write(
+    "services/deep/a/b/c/d/e/user-api/pom.xml",
+    `<project>${parent("services")}<artifactId>user-service</artifactId><dependencies><dependency><groupId>com.acme</groupId><artifactId>acme-common</artifactId></dependency></dependencies>
+    <profiles><profile xmlns="x"><id>local-db</id></profile></profiles></project>`,
+  );
+  await write("services/deep/a/b/c/d/e/user-api/src/main/java/com/acme/UserApp.java", "class UserApp {}");
+  await write(
+    "repo/com/corp/corp-parent/7/corp-parent-7.pom",
+    "<project><profiles><profile><id>sonar</id></profile><profile><id>release</id></profile></profiles></project>",
+  );
+  // A module's own .run still means the project: $PROJECT_DIR$ is the repository.
+  await write(
+    "services/deep/a/b/c/d/e/user-api/.run/Tests.run.xml",
+    `<component name="ProjectRunConfigurationManager"><configuration name="user tests" type="MavenRunConfiguration"><MavenSettings><option name="myRunnerParameters"><MavenRunnerParameters><option name="goals"><list><option value="test" /></list></option><option name="workingDirPath" value="$PROJECT_DIR$/common" /></MavenRunnerParameters></option></MavenSettings></configuration></component>`,
+  );
+  await write(
+    ".run/UserApp.run.xml",
+    `<component name="ProjectRunConfigurationManager"><configuration name="UserApp" type="SpringBootApplicationConfigurationType"><module name="user-service" /><option name="SPRING_BOOT_MAIN_CLASS" value="com.acme.UserApp" /><method v="2"><option name="Make" enabled="true" /></method></configuration></component>`,
+  );
+  const runs = await loadRuns(dir, "/store/run.gradle");
+  const byName = Object.fromEntries(runs.map((r) => [r.name, r]));
+  assert.deepEqual(Object.keys(byName).sort(), ["UserApp", "user tests"]);
+  assert.equal(byName["user tests"].cwd, path.join(dir, "common"));
+  const app = byName.UserApp;
+  const userApi = path.join("services", "deep", "a", "b", "c", "d", "e", "user-api");
+  assert.equal(app.cwd, path.join(dir, userApi));
+  assert.equal(app.before?.[0].command, `./mvnw -pl ${userApi} -am install -DskipTests`);
+  assert.equal(app.before?.[0].cwd, dir);
+  assert.ok(app.before?.[0].maven);
+  assert.equal(withProfiles(app, { prod: true }).before?.[0].command, `./mvnw -pl ${userApi} -am install -DskipTests -P prod`);
+  assert.match(app.build!, / -pl .*user-api -am compile$/);
+
+  const profiles = await findMavenProfiles(dir, path.join(dir, "no-settings.xml"), path.join(dir, "repo"));
+  assert.deepEqual(
+    profiles.map((p) => `${p.id}${p.byDefault ? "*" : ""}@${p.source}`),
+    ["dev*@pom.xml", `local-db@${path.join(userApi, "pom.xml")}`, "release@corp-parent:7", "sonar@corp-parent:7"],
+  );
+  const sync = await mavenSync(dir);
+  assert.deepEqual(sync.map((s) => [s.cwd, s.command]), [[dir, "./mvnw -B help:all-profiles"]]);
+});
+
+test("reads Maven's own profile list from help:all-profiles", () => {
+  const out = `[INFO] Listing Profiles for Project: com.acme:acme:pom:1.0
+  Profile Id: dev (Active: true , Source: pom)
+  Profile Id: nexus (Active: true, Source: settings.xml)
+  Profile Id: jdk17 (Active: false , Source: pom)
+[INFO] Listing Profiles for Project: com.acme:common:jar:1.0
+  Profile Id: dev (Active: false , Source: pom)`;
+  const synced = parseAllProfiles(out);
+  assert.deepEqual(synced, [
+    { id: "dev", byDefault: true, source: "Maven" },
+    { id: "jdk17", byDefault: false, source: "Maven" },
+    { id: "nexus", byDefault: true, source: "settings.xml" },
+  ]);
+  assert.deepEqual(
+    mergeProfiles([{ id: "dev", byDefault: true, source: "pom.xml" }], synced).map((p) => p.source),
+    ["pom.xml", "Maven", "settings.xml"],
+  );
 });

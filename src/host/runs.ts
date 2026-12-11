@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findAdb } from "./debug";
@@ -393,7 +393,7 @@ export function parseMavenProfiles(xml: string, source: string): MavenProfile[] 
   const text = xml.replace(/<!--[\s\S]*?-->/g, "");
   const active = new Set([...text.matchAll(/<activeProfile>\s*([^<\s]+)\s*<\/activeProfile>/g)].map((m) => m[1]));
   const out: MavenProfile[] = [];
-  for (const [, body] of text.matchAll(/<profile>([\s\S]*?)<\/profile>/g)) {
+  for (const [, body] of text.matchAll(/<profile(?:\s[^>]*)?>([\s\S]*?)<\/profile>/g)) {
     // Repositories, plugins and executions have ids of their own.
     const own = body.replace(/<(repositories|pluginRepositories|build|distributionManagement|reporting|dependencies|dependencyManagement|properties|modules)>[\s\S]*?<\/\1>/g, "");
     const id = own.match(/<id>\s*([^<]+?)\s*<\/id>/)?.[1];
@@ -402,22 +402,96 @@ export function parseMavenProfiles(xml: string, source: string): MavenProfile[] 
   }
   return out;
 }
-/** Every profile of the project's poms and the user's settings.xml, first declaration kept. */
-export async function findMavenProfiles(root: string, settings = path.join(os.homedir(), ".m2", "settings.xml")): Promise<MavenProfile[]> {
+/**
+ * Every profile IntelliJ's Maven panel lists: those of the project's poms, of their parent poms
+ * outside the project (from the local repository, as Maven reads them) and of settings.xml.
+ */
+export async function findMavenProfiles(
+  root: string,
+  settings = path.join(os.homedir(), ".m2", "settings.xml"),
+  repository = path.join(os.homedir(), ".m2", "repository"),
+): Promise<MavenProfile[]> {
   const modules = (await findModules(root)).filter((m) => m.kind === "maven");
   const files = [...new Set([path.join(root, "pom.xml"), ...modules.map((m) => path.join(m.dir, "pom.xml"))])];
   const found = new Map<string, MavenProfile>();
-  for (const file of [...files, settings]) {
-    let xml: string;
-    try {
-      xml = await fs.readFile(file, "utf8");
-    } catch {
-      continue;
-    }
-    for (const p of parseMavenProfiles(xml, file === settings ? "settings.xml" : path.relative(root, file) || "pom.xml"))
-      if (!found.has(p.id)) found.set(p.id, p);
+  const add = (xml: string, source: string) => {
+    for (const p of parseMavenProfiles(xml, source)) if (!found.has(p.id)) found.set(p.id, p);
+  };
+  const own = new Set(modules.map((m) => m.ideName));
+  const parents: string[] = [];
+  for (const file of files) {
+    const xml = await fs.readFile(file, "utf8").catch(() => undefined);
+    if (xml === undefined) continue;
+    add(xml, path.relative(root, file) || "pom.xml");
+    parents.push(xml);
+  }
+  // Parent poms from the repository (a company parent, spring-boot-starter-parent), up the chain.
+  const seen = new Set<string>();
+  for (let i = 0; i < parents.length && seen.size < 30; i++) {
+    const parent = pomParent(parents[i]);
+    if (!parent || own.has(parent.artifactId)) continue;
+    const file = path.join(repository, ...parent.groupId.split("."), parent.artifactId, parent.version, `${parent.artifactId}-${parent.version}.pom`);
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const xml = await fs.readFile(file, "utf8").catch(() => undefined);
+    if (xml === undefined) continue;
+    add(xml, `${parent.artifactId}:${parent.version}`);
+    parents.push(xml);
+  }
+  const xml = await fs.readFile(settings, "utf8").catch(() => undefined);
+  if (xml !== undefined) add(xml, "settings.xml");
+  return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+/** A pom's `<parent>` coordinates, when written as literals. */
+export function pomParent(xml: string) {
+  const parent = /<parent>([\s\S]*?)<\/parent>/.exec(stripComments(xml))?.[1];
+  if (!parent) return undefined;
+  const get = (tag: string) => new RegExp(`<${tag}>\\s*([^<\\s]+)\\s*</${tag}>`).exec(parent)?.[1];
+  const [groupId, artifactId, version] = [get("groupId"), get("artifactId"), get("version")];
+  return groupId && artifactId && version && !version.includes("$") ? { groupId, artifactId, version } : undefined;
+}
+/**
+ * The profiles in the output of `mvn help:all-profiles`, which Sync runs: Maven's own view of
+ * every module, inherited and settings.xml profiles included.
+ */
+export function parseAllProfiles(output: string): MavenProfile[] {
+  const found = new Map<string, MavenProfile>();
+  for (const m of output.matchAll(/Profile Id:\s*(\S+)\s*\(Active:\s*(true|false)\s*,\s*Source:\s*([^)]+?)\s*\)/g)) {
+    const known = found.get(m[1]);
+    found.set(m[1], { id: m[1], byDefault: (known?.byDefault ?? false) || m[2] === "true", source: m[3] === "pom" ? "Maven" : m[3] });
   }
   return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+/** One profile list from both sources: the poms' entries, with what Maven reported added. */
+export function mergeProfiles(read: MavenProfile[], synced: MavenProfile[] = []) {
+  const all = new Map(read.map((p) => [p.id, p]));
+  for (const p of synced) if (!all.has(p.id)) all.set(p.id, p);
+  return [...all.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+/**
+ * IntelliJ's "Reload All Maven Projects" from the command line: per Maven reactor below `root`,
+ * the command that has Maven read the project (parents, modules, settings) and list its profiles.
+ */
+export async function mavenSync(root: string, maven: { home?: string; probe?: Probe } = {}) {
+  const modules = await findModules(root);
+  const reactors = [...new Set(modules.filter((m) => m.kind === "maven").map((m) => m.buildRoot))].filter(
+    (r, _, all) => !all.some((o) => o !== r && inside(o, r)),
+  );
+  const out: { cwd: string; command: string; env?: Record<string, string> }[] = [];
+  for (const reactor of reactors) {
+    const workspace = path.join(root, ".idea", "workspace.xml");
+    const xmls: [string, string][] = [];
+    const text = await fs.readFile(workspace, "utf8").catch(() => undefined);
+    if (text !== undefined) xmls.push([workspace, text]);
+    const found = await mavenContext(reactor, xmls, maven.home, maven.probe);
+    const ctx = context(reactor, { modules, ...found });
+    out.push({
+      cwd: reactor,
+      command: [wrapper(ctx, reactor, "mvnw", "mvn"), ...mavenArgs(found.mavenSettings, quote), "-B", "help:all-profiles"].join(" "),
+      env: found.mavenEnv,
+    });
+  }
+  return out;
 }
 export const installWithVariant = (run: RunConfiguration, variant?: string) =>
   run.debug?.kind === "android"
@@ -532,6 +606,7 @@ function resolveConfiguration(
       .replace(/\$USER_HOME\$/g, os.homedir());
   const dir = (text: string) =>
     text ? path.resolve(root, macros(text)) : root;
+  let reactorStep: BeforeStep | undefined;
   const run: RunConfiguration = {
     name: config.attrs.name,
     type: config.attrs.type ?? "",
@@ -687,6 +762,21 @@ function resolveConfiguration(
         run.maven = { profiles: {} };
         run.cwd = module.dir;
         run.build = `${wrapper(ctx, module.dir, "mvnw", "mvn")} compile`;
+        // A reactor module: its sibling modules come from the reactor, as in IntelliJ. exec:java
+        // finds them in the local repository, so they are installed first.
+        if (module.buildRoot !== module.dir) {
+          const rel = quote(path.relative(module.buildRoot, module.dir));
+          const reactor = quote(path.join(module.buildRoot, "pom.xml"));
+          run.build = `${wrapper(ctx, module.dir, "mvnw", "mvn")} -f ${reactor} -pl ${rel} -am compile`;
+          if (usesSiblings(module, ctx.modules))
+            reactorStep = {
+              label: `Maven: install the modules ${module.ideName} uses`,
+              cwd: module.buildRoot,
+              command: `${wrapper(ctx, module.buildRoot, "mvnw", "mvn")} -pl ${rel} -am install -DskipTests`,
+              env: ctx.mavenEnv,
+              maven: true,
+            };
+        }
         run.env = { ...ctx.mavenEnv, ...run.env };
         if (vmArgs) run.env.MAVEN_OPTS = vmArgs;
         run.debug = { kind: "env", key: "MAVEN_OPTS" };
@@ -751,12 +841,11 @@ function resolveConfiguration(
   if (!run.command && !run.compound && !run.reason)
     run.reason = `${run.type || "This type"} only runs inside IntelliJ.`;
   const method = config.children.find((c) => c.tag === "method");
-  if (method) {
-    const steps = method.children
-      .filter((o) => o.tag === "option" && o.attrs.enabled !== "false")
-      .map((o) => beforeStep(o, ctx, macros, dir, run));
-    if (steps.length) run.before = steps;
-  }
+  const steps = method
+    ? method.children.filter((o) => o.tag === "option" && o.attrs.enabled !== "false").map((o) => beforeStep(o, ctx, macros, dir, run))
+    : [];
+  if (reactorStep) steps.unshift(reactorStep);
+  if (steps.length) run.before = steps;
   return run;
 }
 /** One `<method>` option: what IntelliJ runs before the configuration. */
@@ -907,20 +996,51 @@ export async function findModules(root: string): Promise<BuildModule[]> {
             .catch(() => ""),
         });
       for (const e of entries)
-        if (e.isDirectory() && !e.name.startsWith(".") && !skipped.has(e.name))
+        if (e.isDirectory() && !e.name.startsWith(".") && !skipped.has(e.name) && !(build && e.name === "src"))
           next.push(path.join(dir, e.name));
     }
     queue = next;
   }
+  // Maven modules the scan did not reach (deep, or past its budget): follow each pom's <modules>.
+  const poms = new Set(found.filter((f) => f.file === "pom.xml").map((f) => f.dir));
+  const aggregator = new Map<string, string>();
+  for (let i = 0; i < found.length && found.length < 2000; i++) {
+    if (found[i].file !== "pom.xml") continue;
+    for (const m of mavenModules(found[i].text)) {
+      const dir = path.resolve(found[i].dir, m.replace(/[\\/]pom\.xml$/, ""));
+      if (!inside(root, dir) || dir === found[i].dir) continue;
+      if (!aggregator.has(dir)) aggregator.set(dir, found[i].dir);
+      if (poms.has(dir)) continue;
+      const text = await fs.readFile(path.join(dir, "pom.xml"), "utf8").catch(() => undefined);
+      if (text === undefined) continue;
+      poms.add(dir);
+      found.push({ dir, file: "pom.xml", text });
+    }
+  }
   return found.map(({ dir, file, text }) => {
     let buildRoot = dir;
-    for (let at = dir; inside(root, at); at = path.dirname(at)) {
-      if (settings.has(at)) {
+    if (file === "pom.xml") {
+      // A Maven module belongs to the reactor above it: the topmost folder of nested poms.
+      // The pom that lists it in <modules>, else a pom in the folder above.
+      const up = (at: string) => {
+        const listed = aggregator.get(at);
+        if (listed) return listed;
+        const above = path.dirname(at);
+        return at !== root && poms.has(above) ? above : undefined;
+      };
+      const seen = new Set([dir]);
+      for (let at = up(dir); at && inside(root, at) && !seen.has(at); at = up(at)) {
+        seen.add(at);
         buildRoot = at;
-        break;
       }
-      if (at === root) break;
-    }
+    } else
+      for (let at = dir; inside(root, at); at = path.dirname(at)) {
+        if (settings.has(at)) {
+          buildRoot = at;
+          break;
+        }
+        if (at === root) break;
+      }
     const segments = path
       .relative(buildRoot, dir)
       .split(path.sep)
@@ -952,13 +1072,32 @@ export async function findModules(root: string): Promise<BuildModule[]> {
       kind: file === "pom.xml" ? "maven" : "gradle",
       buildRoot,
       gradlePath: segments.length ? `:${segments.join(":")}` : ":",
-      ideName: [rootName, ...segments].join("."),
+      // IntelliJ names a Maven module after its artifactId.
+      ideName: file === "pom.xml" ? (pomArtifactId(text) ?? path.basename(dir)) : [rootName, ...segments].join("."),
       android,
       flavors: android && /\b(?:productFlavors|flavorDimensions)\b/.test(text),
       applicationId: android && id ? id + (suffix ?? "") : undefined,
     } satisfies BuildModule;
   });
 }
+/** The Maven module depends on another module of its reactor (by artifactId). */
+function usesSiblings(module: BuildModule, modules: BuildModule[]) {
+  let xml: string;
+  try {
+    xml = readFileSync(path.join(module.dir, "pom.xml"), "utf8");
+  } catch {
+    return false;
+  }
+  const siblings = new Set(modules.filter((m) => m.kind === "maven" && m.buildRoot === module.buildRoot && m !== module).map((m) => m.ideName));
+  return [...xml.matchAll(/<dependency>([\s\S]*?)<\/dependency>/g)].some((d) => siblings.has(pomArtifactId(`<x>${d[1]}</x>`) ?? ""));
+}
+const stripComments = (xml: string) => xml.replace(/<!--[\s\S]*?-->/g, "");
+/** A pom's own artifactId (not its parent's). */
+export const pomArtifactId = (xml: string) =>
+  /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(stripComments(xml).replace(/<(parent|dependencies|dependencyManagement|build|profiles|plugins)>[\s\S]*?<\/\1>/g, ""))?.[1];
+/** The `<module>` entries of a pom, its profiles' included. */
+export const mavenModules = (xml: string) =>
+  [...stripComments(xml).matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)].map((m) => m[1]);
 /** The body of the `{ … }` block that starts at or after `at`. */
 function block(text: string, at: number) {
   const open = text.indexOf("{", at);

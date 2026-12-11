@@ -22,6 +22,9 @@ import {
   gradleSync,
   findMavenProfiles,
   findModules,
+  mavenSync,
+  mergeProfiles,
+  parseAllProfiles,
   installWithVariant,
   loadRuns,
   parseBuildOnly,
@@ -111,7 +114,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     this.syncStatus.name = "Sync Project with Gradle Files";
     this.syncStatus.text = "$(sync)";
     this.syncStatus.tooltip = "Sync Project with Gradle Files";
-    this.syncStatus.command = "changesWorkbench.gradle.sync";
+    this.syncStatus.command = "changesWorkbench.sync";
     this.debugStatus.command = "changesWorkbench.debug";
     this.view = vscode.window.createTreeView("changesWorkbench.apps", { treeDataProvider: this });
     const reload = debounce(() => {
@@ -149,6 +152,8 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       vscode.commands.registerCommand("changesWorkbench.apps.clearFilter", () => this.setFilter("")),
       vscode.commands.registerCommand("changesWorkbench.apps.refresh", safe(() => this.reloadAll())),
       vscode.commands.registerCommand("changesWorkbench.gradle.sync", safe(() => this.gradleSync())),
+      vscode.commands.registerCommand("changesWorkbench.maven.sync", safe((n?: Node) => this.mavenSync(n && "root" in n ? n.root : undefined))),
+      vscode.commands.registerCommand("changesWorkbench.sync", safe(() => this.syncAll())),
       vscode.commands.registerCommand("changesWorkbench.apps.openConfig", safe((n: Node) => this.openConfig(n))),
       vscode.commands.registerCommand("changesWorkbench.attachDebugger", safe(() => this.attachToProcess())),
     );
@@ -247,6 +252,73 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
       this.updateStatus();
     }
   }
+  /** The status bar's sync: Gradle builds, then Maven projects. */
+  private async syncAll() {
+    const runs = [...this.configs.values()].flat();
+    if (runs.some((r) => r.android || r.type === "GradleRunConfiguration" || /gradle/.test(r.command ?? ""))) await this.gradleSync();
+    if (runs.some((r) => r.maven)) await this.mavenSync();
+  }
+  /**
+   * IntelliJ's "Reload All Maven Projects": read the modules and .run files again and have Maven
+   * list every profile (modules, parents from the repository, settings.xml), as its panel shows.
+   */
+  private async mavenSync(only?: string) {
+    if (this.mavenSyncing) return;
+    this.mavenSyncing = true;
+    try {
+      const roots = only ? [only] : (await this.repos.all()).map((r) => r.root);
+      const settings = vscode.workspace.getConfiguration();
+      const home = settings.get<string>("changesWorkbench.maven.home") || settings.get<string>("maven.executable.path") || undefined;
+      const failed: string[] = [];
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: "Maven sync", cancellable: true },
+        async (progress, token) => {
+          const abort = new AbortController();
+          token.onCancellationRequested(() => abort.abort());
+          for (const root of roots) {
+            progress.report({ message: `reading ${path.basename(root)}` });
+            this.modules.delete(root);
+            const steps = await mavenSync(root, { home });
+            if (!steps.length) continue;
+            const synced: MavenProfile[] = [];
+            for (const step of steps) {
+              if (token.isCancellationRequested) return;
+              progress.report({ message: `${path.basename(step.cwd)}: ${step.command}` });
+              this.log.info(`Maven sync: ${step.command} (in ${step.cwd})`);
+              const sh = this.shell();
+              try {
+                const out = (await exec(sh.executable, [...sh.args, this.forShell(step.command, sh.executable)], step.cwd, {
+                  env: step.env,
+                  timeout: 15 * 60_000,
+                  signal: abort.signal,
+                })).toString();
+                const found = parseAllProfiles(out);
+                this.log.info(`Maven sync of ${step.cwd}: ${found.map((p) => p.id).join(", ") || "no profiles"}`);
+                synced.push(...found);
+              } catch (e) {
+                if (token.isCancellationRequested) return;
+                this.log.error(`Maven sync of ${step.cwd}: ${errorMessage(e)}`);
+                failed.push(path.basename(step.cwd));
+              }
+            }
+            if (synced.length || !failed.length) await this.context.workspaceState.update(`mavenSynced:${root}`, mergeProfiles([], synced));
+            this.profileLists.delete(root);
+            await this.load(root, true);
+          }
+        },
+      );
+      this.emitter.fire(undefined);
+      this.updateStatus();
+      if (failed.length)
+        void vscode.window
+          .showWarningMessage(`Maven could not read ${failed.join(", ")}: run configurations and the poms' profiles were reloaded, Maven's own list was not.`, "Show Log")
+          .then((c) => c && this.log.show());
+      else void vscode.window.showInformationMessage("Maven sync finished.");
+    } finally {
+      this.mavenSyncing = false;
+    }
+  }
+  private mavenSyncing = false;
   private async reloadAll() {
     await Promise.all((await this.repos.all()).map((r) => this.load(r.root, true)));
   }
@@ -311,10 +383,11 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         runs.some((r) => r.android || r.type === "GradleRunConfiguration" || /gradle/.test(r.command ?? "")),
       );
       void vscode.commands.executeCommand("setContext", "changesWorkbench.hasGradle", gradle);
-      if (gradle) this.syncStatus.show();
-      else this.syncStatus.hide();
       const maven = [...this.configs.values()].some((runs) => runs.some((r) => r.maven));
       void vscode.commands.executeCommand("setContext", "changesWorkbench.hasMaven", maven);
+      this.syncStatus.tooltip = [gradle && "Sync Project with Gradle Files", maven && "Sync Maven Projects (modules and profiles)"].filter(Boolean).join(" · ");
+      if (gradle || maven) this.syncStatus.show();
+      else this.syncStatus.hide();
       if (!total || !sel) {
         this.variantStatus.hide();
         this.profileStatus.hide();
@@ -386,8 +459,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     const nodes = await this.appNodes(root);
     const runs = this.configs.get(root) ?? [];
     if (!runs.some((r) => r.maven)) return nodes;
-    const profiles = await this.profiles(root);
-    return profiles.length ? [{ kind: "profiles", root, profiles }, ...nodes] : nodes;
+    return [{ kind: "profiles", root, profiles: await this.profiles(root) }, ...nodes];
   }
   private async appNodes(root: string): Promise<Node[]> {
     const runs = this.configs.get(root) ?? (await this.load(root));
@@ -436,7 +508,7 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
         const list = this.profileList(node.root, undefined, node.profiles);
         const item = new vscode.TreeItem("Maven Profiles");
         item.id = `profiles:${node.root}`;
-        item.description = list.length ? list.join(", ") : "none";
+        item.description = list.length ? list.join(", ") : node.profiles.length ? "none" : "none found · Sync to ask Maven";
         item.iconPath = new vscode.ThemeIcon("layers");
         item.tooltip = `${node.profiles.map((p) => `${p.id} (${p.source}${p.byDefault ? ", active by default" : ""})`).join("\n")}\n\nClick to choose the profiles Maven runs use.`;
         item.command = { command: "changesWorkbench.selectProfiles", title: "Maven Profiles", arguments: [node] };
@@ -599,7 +671,8 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     let job = this.profileLists.get(root);
     if (!job) {
       job = findMavenProfiles(root).then(
-        (found) => {
+        (read) => {
+          const found = mergeProfiles(read, this.context.workspaceState.get<MavenProfile[]>(`mavenSynced:${root}`));
           this.profileCache.set(root, found);
           return found;
         },
@@ -641,7 +714,9 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
     this.profileLists.delete(root);
     const all = await this.profiles(root);
     if (!all.length) {
-      void vscode.window.showInformationMessage(`No Maven profiles in the pom.xml files of ${path.basename(root)} or in ~/.m2/settings.xml.`);
+      const sync = "Sync Maven Projects";
+      const choice = await vscode.window.showInformationMessage(`No Maven profiles in the pom.xml files of ${path.basename(root)}, their parents or ~/.m2/settings.xml. Sync asks Maven itself.`, sync);
+      if (choice === sync) await this.mavenSync(root);
       return;
     }
     const chosen = this.chosenProfiles(root);

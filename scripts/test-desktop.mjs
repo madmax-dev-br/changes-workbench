@@ -96,6 +96,7 @@ await fs.writeFile(path.join(forks, "Fork.java"), 'public class Fork { public st
 await fs.writeFile(
   path.join(forks, "mvnw"),
   `#!/bin/sh
+case "$*" in *help:all-profiles*) echo "  Profile Id: fast (Active: true , Source: pom)"; echo "  Profile Id: corp-release (Active: false , Source: pom)"; exit 0 ;; esac
 echo "$@" > args.txt
 for arg in "$@"; do case "$arg" in -Dmaven.surefire.debug=*) agent="\${arg#-Dmaven.surefire.debug=}" ;; esac; done
 java $agent Fork.java core && java $agent Fork.java app

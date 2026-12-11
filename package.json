@@ -2,7 +2,7 @@
   "name": "changes-workbench",
   "displayName": "Changes Workbench",
   "description": "IntelliJ-style workbench for VS Code and Cursor, fully native: local changes with submodules, commit log and file history, Git blame, IntelliJ run configurations with their Before-launch steps, Run/Debug on phones and emulators.",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "publisher": "madmax-dev-br",
   "license": "MIT",
   "repository": {
@@ -355,6 +355,18 @@
         "icon": "$(layers)"
       },
       {
+        "command": "changesWorkbench.maven.sync",
+        "title": "Sync Maven Projects",
+        "category": "Changes",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "changesWorkbench.sync",
+        "title": "Sync Project (Gradle and Maven)",
+        "category": "Changes",
+        "icon": "$(sync)"
+      },
+      {
         "command": "changesWorkbench.apps.filter",
         "title": "Filter Apps…",
         "category": "Changes",
@@ -572,6 +584,11 @@
           "group": "navigation@0"
         },
         {
+          "command": "changesWorkbench.maven.sync",
+          "when": "view == changesWorkbench.apps && changesWorkbench.hasMaven",
+          "group": "navigation@0"
+        },
+        {
           "command": "changesWorkbench.selectProfiles",
           "when": "view == changesWorkbench.apps && changesWorkbench.hasMaven",
           "group": "navigation@0"
@@ -772,6 +789,11 @@
           "command": "changesWorkbench.selectProfiles",
           "when": "view == changesWorkbench.apps && viewItem =~ /\\.profiles/",
           "group": "2_config@1"
+        },
+        {
+          "command": "changesWorkbench.maven.sync",
+          "when": "view == changesWorkbench.apps && viewItem == profiles",
+          "group": "inline"
         },
         {
           "command": "changesWorkbench.apps.openConfig",
@@ -1026,6 +1048,10 @@
         },
         {
           "command": "changesWorkbench.selectProfiles",
+          "when": "changesWorkbench.hasMaven"
+        },
+        {
+          "command": "changesWorkbench.maven.sync",
           "when": "changesWorkbench.hasMaven"
         },
         {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.1
+
+- **Sync Maven Projects**, as IntelliJ's "Reload All Maven Projects": the ⟳ button in Run Configurations, beside Maven Profiles and in the status bar (which syncs Gradle and Maven) reads the modules and `.run` files again and has Maven list every profile (`mvn help:all-profiles`), including those it inherits from parent poms outside the project.
+- **Multi-module Maven projects are one project, as in IntelliJ.** Every Maven module used to be treated as a project of its own: a `.run` file inside a module (`services/user-api/.run`) resolved `$PROJECT_DIR$` to the module, so its working directory and module were wrong. Modules now belong to their reactor, are named by their `artifactId` (what IntelliJ writes in `<module name>`), and are found through each pom's `<modules>` even when they are nested deep in the tree.
+- Maven Profiles also lists the profiles of parent poms from the local repository (a company parent, `spring-boot-starter-parent`), and profiles declared with attributes. The node is always shown for Maven projects, with a hint to sync when no profile was found.
+- A Java or Kotlin app in a reactor module that uses other modules of the project first installs them (`mvn -pl <module> -am install -DskipTests`, with the chosen profiles), so `exec:java` finds them as IntelliJ's reactor does. Build compiles the module and the modules it needs from the reactor root.
+
 ## 2.3.0
 
 - **Maven profiles**, as in IntelliJ's Maven tool window: the profiles of every `pom.xml` and of `~/.m2/settings.xml` are listed under **Maven Profiles** at the top of Run Configurations, and in the status bar beside ▶ when a Maven configuration is selected (Android apps show their build variant there instead). Check the ones you want; Run, Debug, Build and the Maven "Before launch" steps pass them with `-P`. A configuration's own profiles (its Profiles field in IntelliJ) win over the choice, and profiles you uncheck are passed as `!name`. Profiles active by default stay on when others are named.

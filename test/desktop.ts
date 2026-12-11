@@ -192,6 +192,16 @@ export async function run() {
     assert.equal(args.trim(), "test -P ci,fast");
   });
 
+  await check("Maven sync: Maven's own profile list joins the poms' one", async () => {
+    await vscode.commands.executeCommand("changesWorkbench.maven.sync");
+    const node = await until(async () => {
+      const found = (await api.apps.getChildren()).find((n: any) => n.kind === "profiles");
+      return found?.profiles.some((p: any) => p.id === "corp-release") && found;
+    }, 60000);
+    assert.deepEqual(node.profiles.map((p: any) => p.id), ["ci", "corp-release", "fast"]);
+    assert.ok((await api.apps.getChildren()).some((n: any) => n.run?.name === "Maven tests" || n.kind === "more"));
+  });
+
   await check("Cmd+click, hover, usages and Search Everywhere in Kotlin", async () => {
     const uri = vscode.Uri.file(path.join(root, "src/Checkout.kt"));
     await vscode.window.showTextDocument(uri);
