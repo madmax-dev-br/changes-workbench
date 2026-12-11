@@ -945,22 +945,76 @@ export function gradleSync(
   modules: BuildModule[],
   variantOf: (module: BuildModule) => string | undefined,
   exists: (file: string) => boolean = existsSync,
+  syncScript = "changes-workbench-sync.gradle",
+  settingsOf: (buildRoot: string) => string = (dir) => readSettings(dir),
 ): BeforeStep[] {
   const builds = new Map<string, BuildModule[]>();
   for (const m of modules.filter((m) => m.kind === "gradle")) builds.set(m.buildRoot, [...(builds.get(m.buildRoot) ?? []), m]);
-  return [...builds].map(([buildRoot, mods]) => {
-    const tasks = mods.flatMap((m) => {
-      if (!m.android) return [];
-      const variant = variantOf(m) ?? (m.flavors ? undefined : "debug");
-      return variant ? [gradleTask(m, `generate${variant[0].toUpperCase()}${variant.slice(1)}Sources`)] : [];
+  // A build another one includes (build-logic, plugins) is configured by that one's sync.
+  const included = new Set<string>();
+  for (const buildRoot of builds.keys())
+    for (const m of settingsOf(buildRoot).matchAll(/includeBuild\s*\(?\s*["']([^"']+)["']/g)) included.add(path.resolve(buildRoot, m[1]));
+  return [...builds]
+    .filter(([buildRoot]) => !included.has(buildRoot))
+    .map(([buildRoot, mods]) => {
+      // Gradle finds each module by its folder and depends only on the tasks it really has:
+      // project paths in settings may differ from folders, and convention plugins look like apps.
+      // A flavored app whose variants were never read has no variant to pick yet: only configured.
+      const wanted = mods.flatMap((m) => {
+        const variant = m.android ? (variantOf(m) ?? (m.flavors ? undefined : "debug")) : undefined;
+        return variant ? [`${m.dir}=${variant}`] : [];
+      });
+      return {
+        label: `Gradle sync: ${path.basename(buildRoot)}`,
+        cwd: buildRoot,
+        command: [
+          wrapper(context(buildRoot, { exists }), buildRoot, "gradlew", "gradle"),
+          "--init-script",
+          quote(syncScript),
+          "--no-configuration-cache",
+          "changesWorkbenchSync",
+          wanted.length ? quote(`-PcwSync=${wanted.join(path.delimiter)}`) : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      };
     });
-    return {
-      label: `Gradle sync: ${path.basename(buildRoot)}`,
-      cwd: buildRoot,
-      command: [wrapper(context(buildRoot, { exists }), buildRoot, "gradlew", "gradle"), ...(tasks.length ? tasks : ["help"])].join(" "),
-    };
-  });
 }
+function readSettings(dir: string) {
+  for (const name of ["settings.gradle.kts", "settings.gradle"])
+    try {
+      return readFileSync(path.join(dir, name), "utf8");
+    } catch {}
+  return "";
+}
+/**
+ * The Gradle init script behind Sync: `changesWorkbenchSync` configures the whole build and, for
+ * each Android app folder in `cwSync` (`dir=variant`, joined by the path delimiter), generates the
+ * sources of that variant when the module has the task.
+ */
+export const SYNC_SCRIPT = `// Changes Workbench: Sync Project with Gradle Files.
+def wanted = [:]
+(gradle.startParameter.projectProperties.cwSync ?: '').split(File.pathSeparator).findAll { it }.each { entry ->
+  def at = entry.lastIndexOf('=')
+  wanted[new File(entry.substring(0, at)).canonicalPath] = entry.substring(at + 1)
+}
+gradle.rootProject { root ->
+  root.tasks.register('changesWorkbenchSync') {
+    group = 'ide'
+    description = 'Configures the build and generates the sources of the chosen variants.'
+  }
+}
+gradle.projectsEvaluated { g ->
+  def sync = g.rootProject.tasks.named('changesWorkbenchSync')
+  g.rootProject.allprojects { p ->
+    def variant = wanted[p.projectDir.canonicalPath]
+    if (variant == null) return
+    def name = "generate\${variant.capitalize()}Sources"
+    if (p.tasks.names.contains(name)) sync.configure { dependsOn(p.tasks.named(name)) }
+    else logger.warn("Changes Workbench sync: \${p.path} has no task \${name}")
+  }
+}
+`;
 /** Gradle and Maven modules below `root`, including separate builds in subfolders. */
 export async function findModules(root: string): Promise<BuildModule[]> {
   const found: { dir: string; file: string; text: string }[] = [];

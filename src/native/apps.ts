@@ -17,6 +17,7 @@ import { plan, script, windowsScript, type Plan } from "../host/plan";
 import { run as exec } from "../host/process";
 import {
   INIT_SCRIPT,
+  SYNC_SCRIPT,
   buildCommand,
   defaultVariant,
   gradleSync,
@@ -233,8 +234,11 @@ export class Apps implements vscode.TreeDataProvider<Node>, vscode.Disposable {
           const saved = this.context.workspaceState.get<string>(`variant:${repo.root}\0${m.dir}`);
           return saved && variants.includes(saved) ? saved : defaultVariant(variants);
         };
-        const steps = gradleSync(modules, variantOf);
+        const syncScript = path.join(this.context.globalStorageUri.fsPath, "changes-workbench-sync.gradle");
+        const steps = gradleSync(modules, variantOf, undefined, syncScript);
         if (!steps.length) continue;
+        await fs.mkdir(path.dirname(syncScript), { recursive: true });
+        await fs.writeFile(syncScript, SYNC_SCRIPT);
         const code = await this.execute(repo.root, "Gradle Sync", { steps: steps.map((s) => ({ label: s.label, command: s.command!, cwd: s.cwd!, env: {} })), skipped: [] });
         if (code !== 0) {
           void vscode.window.showErrorMessage(`Gradle sync of ${path.basename(repo.root)} failed: see the Gradle Sync terminal.`);

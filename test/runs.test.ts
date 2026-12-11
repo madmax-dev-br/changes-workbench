@@ -532,11 +532,22 @@ test("Gradle sync generates the sources of each Android app's variant, like Andr
     gradleModule("lib"),
     gradleModule("tv", { android: true, flavors: true }),
   ];
-  const steps = gradleSync(modules, (m) => (m.dir.endsWith("shop") ? "hmgDebug" : undefined), (f) => f === path.join(root, "gradlew"));
+  const steps = gradleSync(modules, (m) => (m.dir.endsWith("shop") ? "hmgDebug" : undefined), (f) => f === path.join(root, "gradlew"), "/store/sync.gradle", () => "");
+  const sep = path.delimiter;
   assert.deepEqual(steps, [
-    { label: "Gradle sync: shop", cwd: root, command: "./gradlew :app:generateDebugSources :shop:generateHmgDebugSources" },
+    {
+      label: "Gradle sync: shop",
+      cwd: root,
+      command: `./gradlew --init-script /store/sync.gradle --no-configuration-cache changesWorkbenchSync -PcwSync=${path.join(root, "app")}=debug${sep}${path.join(root, "shop")}=hmgDebug`,
+    },
   ]);
-  assert.equal(gradleSync([gradleModule("lib")], () => undefined, none)[0].command, "gradle help");
+  assert.equal(gradleSync([gradleModule("lib")], () => undefined, none, "/s.gradle", () => "")[0].command, "gradle --init-script /s.gradle --no-configuration-cache changesWorkbenchSync");
+  // A build another one includes is synced through it.
+  const logic = { ...gradleModule("build-logic/convention"), buildRoot: path.join(root, "build-logic") };
+  assert.deepEqual(
+    gradleSync([gradleModule("lib"), logic], () => undefined, none, "/s.gradle", (b) => (b === root ? 'pluginManagement { includeBuild("build-logic") }' : "")).map((s) => s.cwd),
+    [root],
+  );
 });
 
 test("finds .run files in every module and matches Android modules by their Gradle path", async (t) => {

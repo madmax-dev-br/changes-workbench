@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.2
+
+- **Gradle sync runs the project's real tasks.** It used to guess each module's Gradle path from its folder, so it failed on projects whose `settings.gradle` maps a module to another folder (`project(":app").projectDir = …`), has build files in folders it does not include, or keeps convention plugins in `build-logic` (they mention `android.application` and looked like apps). Sync now runs one `changesWorkbenchSync` task through an init script: Gradle finds each app module by its folder and generates the chosen variant's sources only where that task exists. Builds that another build includes (`includeBuild("build-logic")`) are synced through it instead of on their own.
+
 ## 2.3.1
 
 - **Sync Maven Projects**, as IntelliJ's "Reload All Maven Projects": the ⟳ button in Run Configurations, beside Maven Profiles and in the status bar (which syncs Gradle and Maven) reads the modules and `.run` files again and has Maven list every profile (`mvn help:all-profiles`), including those it inherits from parent poms outside the project.
