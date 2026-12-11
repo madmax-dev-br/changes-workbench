@@ -250,7 +250,8 @@ function moduleFor(ctx: RunContext, ideModule = "", mainClass = "") {
     /\.(main|test|unitTest|androidTest|testFixtures)$/,
     "",
   );
-  const byName = candidates.find((m) => m.ideName === name);
+  // IntelliJ names a Maven module after its artifactId, or its folder when it was renamed.
+  const byName = candidates.find((m) => m.ideName === name) ?? (name ? candidates.find((m) => m.kind === "maven" && path.basename(m.dir) === name) : undefined);
   if (byName) return byName;
   if (mainClass) {
     const parts = mainClass.split(".");
@@ -1285,8 +1286,13 @@ export async function loadRuns(
   const runs: RunConfiguration[] = [];
   const add = (run: RunConfiguration, project: string) => {
     if (runs.some((r) => r.name === run.name)) {
-      if (project === root) return;
-      run.name = `${run.name} · ${path.relative(root, project)}`;
+      // Modules often share a generated name (`ApplicationKt`, `MainKt`): name the module's folder.
+      // The same name twice in one folder (`.run` and `.idea`) keeps the first, as IntelliJ does.
+      const folder = path.dirname(path.dirname(run.file));
+      const where = path.basename(folder) === ".idea" ? project : folder;
+      const label = path.relative(root, where);
+      if (!label || label.startsWith("..")) return;
+      run.name = `${run.name} · ${label}`;
       if (runs.some((r) => r.name === run.name)) return;
     }
     runs.push(run);
@@ -1305,7 +1311,14 @@ export async function loadRuns(
     if (modules.some((m) => m.kind === "maven") || xmls.some(([, x]) => /Maven/.test(x)))
       Object.assign(options, await mavenContext(project, xmls, maven.home, maven.probe));
     for (const [file, xml] of xmls) {
-      for (const run of resolveRuns(xml, file, project, options)) {
+      let resolved: RunConfiguration[];
+      try {
+        resolved = resolveRuns(xml, file, project, options);
+      } catch (e) {
+        // One unreadable file must not hide the others: it shows up with the reason.
+        resolved = [{ name: path.basename(file).replace(/(\.run)?\.xml$/, ""), type: "", file, cwd: project, env: {}, reason: `Could not read ${path.relative(root, file)}: ${e instanceof Error ? e.message : String(e)}` }];
+      }
+      for (const run of resolved) {
         if (run.android) androidModules.add(run.android.module);
         add(run, project);
       }

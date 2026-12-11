@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.4
+
+- **Maven projects show every run configuration again.** Since 2.3.1 a multi-module Maven project is one project, and a second configuration with a name already seen was dropped: Kotlin and Java configurations IntelliJ names after the class (`ApplicationKt`, `MainKt`), one per service, disappeared while shell scripts, with names of their own, stayed. Each now stays, the later ones named after their module's folder (`ApplicationKt · services/billing`).
+- A Maven module named in a configuration by its folder instead of its artifactId is found too.
+- A run configuration file that cannot be resolved shows up with the reason instead of hiding the others.
+
 ## 2.3.3
 
 - **No more "ambiguous" task errors on Android apps whose flavors are declared outside the module's build file** (a convention plugin in `build-logic`, `apply from: "flavors.gradle"`). The extension did not see those flavors and asked Gradle for `installDebug` or `generateDebugSources`, which Gradle refuses as an ambiguous abbreviation of `installDevDebug`, `installProdDebug`… Run, Debug and Build now read every Android app's variants from its own tasks before the first run (once, then remembered), and Sync picks the first flavor's variant, as Android Studio does, when the exact task does not exist.

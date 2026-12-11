@@ -612,9 +612,18 @@ test("multi-module Maven: one reactor, modules by artifactId, inherited profiles
     ".run/UserApp.run.xml",
     `<component name="ProjectRunConfigurationManager"><configuration name="UserApp" type="SpringBootApplicationConfigurationType"><module name="user-service" /><option name="SPRING_BOOT_MAIN_CLASS" value="com.acme.UserApp" /><method v="2"><option name="Make" enabled="true" /></method></configuration></component>`,
   );
+  // Two modules with the same generated name: both stay, the second named after its folder.
+  const jet = (main: string, module: string) =>
+    `<component name="ProjectRunConfigurationManager"><configuration name="ApplicationKt" type="JetRunConfigurationType" nameIsGenerated="true"><option name="MAIN_CLASS_NAME" value="${main}" /><module name="${module}" /></configuration></component>`;
+  await write("common/src/main/kotlin/com/acme/common/Application.kt", "package com.acme.common");
+  await write("common/.run/ApplicationKt.run.xml", jet("com.acme.common.ApplicationKt", "acme-common"));
+  await write("services/deep/a/b/c/d/e/user-api/.run/ApplicationKt.run.xml", jet("com.acme.UserAppKt", "user-api"));
   const runs = await loadRuns(dir, "/store/run.gradle");
   const byName = Object.fromEntries(runs.map((r) => [r.name, r]));
-  assert.deepEqual(Object.keys(byName).sort(), ["UserApp", "user tests"]);
+  const userApiDir = path.join("services", "deep", "a", "b", "c", "d", "e", "user-api");
+  assert.deepEqual(Object.keys(byName).sort(), ["ApplicationKt", `ApplicationKt · ${userApiDir}`, "UserApp", "user tests"]);
+  assert.equal(byName.ApplicationKt.cwd, path.join(dir, "common"));
+  assert.equal(byName[`ApplicationKt · ${userApiDir}`].cwd, path.join(dir, userApiDir));
   assert.equal(byName["user tests"].cwd, path.join(dir, "common"));
   const app = byName.UserApp;
   const userApi = path.join("services", "deep", "a", "b", "c", "d", "e", "user-api");
